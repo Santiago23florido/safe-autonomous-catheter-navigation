@@ -1,0 +1,15 @@
+[package]
+version = "0.1.0"
+category = "robotics"
+title = "Catheter Navigation Lab"
+description = "Isaac Lab external extension for safe autonomous endovascular navigation."
+keywords = ["isaaclab", "catheter", "endovascular", "safe-rl", "constrained-mdp"]
+changelog = "CHANGELOG.md"
+
+[dependencies]
+"isaaclab" = {}
+"isaaclab_tasks" = {}
+"isaaclab_rl" = {}
+
+[[python.module]]
+name = "catheter_nav_lab"
