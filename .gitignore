@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Environments
+.venv/
+venv/
+env/
+
+# Generated simulation artefacts.
+# Everything under assets/generated/ is reproducible from source: run
+# scripts/build_phantom.py and scripts/build_catheter.py. Meshes and USD stages
+# are large binaries with no meaningful diff, so they are never tracked.
+assets/generated/
+*.usd
+*.usda
+*.usdc
+*.stl
+*.obj
+
+# Training outputs
+logs/
+outputs/
+*.pt
+*.pth
+*.onnx
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

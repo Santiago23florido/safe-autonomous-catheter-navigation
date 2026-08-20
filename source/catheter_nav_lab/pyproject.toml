@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "catheter-nav-lab"
+version = "0.1.0"
+description = "Isaac Lab external extension for safe autonomous catheter navigation."
+readme = "../../README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Santiago Florido Gomez" }]
+keywords = [
+    "isaac-lab",
+    "endovascular",
+    "catheter",
+    "safe-reinforcement-learning",
+    "constrained-mdp",
+    "robotics",
+]
+dependencies = ["gymnasium>=0.29"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["catheter_nav_lab*"]
