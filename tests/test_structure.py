@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION_ROOT = ROOT / "source" / "catheter_nav_lab"
@@ -88,10 +88,11 @@ def test_importing_the_package_does_not_pull_in_the_simulator() -> None:
     Run in a subprocess so the result does not depend on what an earlier test imported.
     """
     code = (
-        "import sys; sys.path.insert(0, r'%s');"
+        f"import sys; sys.path.insert(0, r'{EXTENSION_ROOT}');"
         "import catheter_nav_lab, catheter_nav_lab.paths;"
-        "print(','.join(sorted(m for m in sys.modules if m.split('.')[0] in %r)))"
-    ) % (EXTENSION_ROOT, SIMULATOR_MODULES)
+        f"print(','.join(sorted(m for m in sys.modules "
+        f"if m.split('.')[0] in {SIMULATOR_MODULES!r})))"
+    )
     result = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )

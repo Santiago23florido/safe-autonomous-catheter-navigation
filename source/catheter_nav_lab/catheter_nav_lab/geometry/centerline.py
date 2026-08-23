@@ -146,7 +146,9 @@ def catmull_rom(
     """
     points = np.asarray(control_points, dtype=np.float64)
     if points.shape[0] < 4:
-        raise ValueError(f"a Catmull-Rom spline needs at least 4 control points, got {points.shape[0]}")
+        raise ValueError(
+            f"a Catmull-Rom spline needs at least 4 control points, got {points.shape[0]}"
+        )
 
     padded = np.concatenate([points[:1], points, points[-1:]], axis=0)
     t = np.linspace(0.0, 1.0, samples_per_segment, endpoint=False)
@@ -298,7 +300,8 @@ def build_centerline(
     """Build the resampled centreline and frame for a vessel specification.
 
     Args:
-        spec: Vessel anatomy. Defaults to :data:`~catheter_nav_lab.geometry.vessel_spec.AORTIC_ARCH`.
+        spec: Vessel anatomy. Defaults to
+            :data:`~catheter_nav_lab.geometry.vessel_spec.AORTIC_ARCH`.
         spacing: Target arclength between stations in metres.
 
     Returns:
