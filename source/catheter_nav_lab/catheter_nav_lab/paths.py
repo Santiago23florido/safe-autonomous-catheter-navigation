@@ -20,6 +20,7 @@ __all__ = [
     "AORTA_MESH_PATH",
     "AORTA_USD_PATH",
     "BRANCH_MESH_PATHS",
+    "BRANCH_USD_PATHS",
     "CATHETER_URDF_PATH",
     "CATHETER_USD_PATH",
     "GENERATED_DIR",
@@ -69,8 +70,17 @@ undiffable binary in exchange for skipping a two-minute rebuild.
 AORTA_MESH_PATH = GENERATED_DIR / "aorta_shell.stl"
 """Watertight aortic shell, binary STL. Produced by ``scripts/build_phantom.py``."""
 
-AORTA_USD_PATH = GENERATED_DIR / "aorta_shell.usd"
-"""Aortic shell as a USD stage with an exact triangle-mesh collider."""
+AORTA_USD_PATH = GENERATED_DIR / "aorta_shell" / "aorta_shell.usd"
+"""Aortic shell as a USD stage with an exact triangle-mesh collider.
+
+Note the extra directory level. Every asset gets its own ``usd_dir``, because
+``MeshConverter`` with ``make_instanceable=True`` writes the geometry to a *fixed*
+sub-path, ``Props/instanceable_meshes.usd``, relative to the output directory. Converting
+several meshes into one directory therefore has each conversion silently overwrite the
+previous one's geometry, leaving earlier stages referencing a prim path that no longer
+exists in the file. It is a quiet failure: the stages still load, and the missing geometry
+shows up only as an empty bounding box.
+"""
 
 BRANCH_MESH_PATHS = {
     "brachiocephalic": GENERATED_DIR / "branch_brachiocephalic.stl",
@@ -82,6 +92,16 @@ BRANCH_MESH_PATHS = {
 One file per branch because ``MeshConverter`` sets ``merge_all_meshes = True`` on its
 converter context, so several meshes inside one file collapse into a single prim and lose
 their identity.
+"""
+
+BRANCH_USD_PATHS = {
+    name: GENERATED_DIR / stl_path.stem / f"{stl_path.stem}.usd"
+    for name, stl_path in BRANCH_MESH_PATHS.items()
+}
+"""Supra-aortic trunk stages, each in its own directory.
+
+Same reason as :data:`AORTA_USD_PATH`: a shared output directory would make the four
+conversions overwrite each other's ``Props/instanceable_meshes.usd``.
 """
 
 CATHETER_URDF_PATH = GENERATED_DIR / "catheter_5f.urdf"
