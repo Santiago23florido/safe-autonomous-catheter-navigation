@@ -1,0 +1,67 @@
+# Planning document only. The authoritative configuration is AORTIC_ARCH in
+# source/catheter_nav_lab/catheter_nav_lab/geometry/vessel_spec.py, which is what the
+# build scripts and the environment actually read. This file exists so the anatomy can be
+# reviewed and discussed without opening Python, and so a future patient-specific loader
+# has an obvious file format to target. Nothing reads it at runtime; if the two ever
+# disagree, the Python module is right.
+
+name: aortic_arch
+description: >
+  Idealised adult aortic arch for retrograde transfemoral navigation. The catheter enters
+  in the distal descending thoracic aorta, travels up the descending limb, over the arch,
+  and down the ascending aorta to the sinotubular junction.
+
+frame:
+  convention: isaac_lab_z_up
+  x: anterior
+  y: left
+  z: superior
+  origin: descending aorta at the catheter access level
+
+# Landmarks the centreline passes through, ordered access -> goal. Metres.
+control_points:
+  - { name: descending_distal,   xyz: [-0.030, 0.015, 0.000], lumen_radius: 0.0110 }
+  - { name: descending_mid,      xyz: [-0.032, 0.012, 0.050], lumen_radius: 0.0110 }
+  - { name: isthmus,             xyz: [-0.035, 0.008, 0.095], lumen_radius: 0.0115 }
+  - { name: arch_distal,         xyz: [-0.022, 0.002, 0.128], lumen_radius: 0.0130 }
+  - { name: arch_apex,           xyz: [ 0.005, 0.000, 0.140], lumen_radius: 0.0140 }
+  - { name: arch_proximal,       xyz: [ 0.032, 0.004, 0.128], lumen_radius: 0.0145 }
+  - { name: ascending_upper,     xyz: [ 0.043, 0.012, 0.098], lumen_radius: 0.0150 }
+  - { name: ascending_lower,     xyz: [ 0.040, 0.018, 0.062], lumen_radius: 0.0150 }
+  - { name: sinotubular,         xyz: [ 0.034, 0.020, 0.040], lumen_radius: 0.0150 }
+
+wall:
+  thickness: 0.0020          # 2 mm, midpoint of the 1.5-2.5 mm adult range
+
+discretisation:
+  station_spacing: 0.0020    # metres of arclength between cross-sections
+  circumferential_segments: 24
+
+# Visual only in Phase 1: the ostia are not cut into the aortic shell, so these carry no
+# collider and cannot be entered. See docs/phantom_pipeline.md.
+branches:
+  - name: left_subclavian
+    origin_fraction: 0.505
+    direction: [-0.10, 0.35, 0.93]
+    length: 0.045
+    lumen_radius: 0.0045
+  - name: left_common_carotid
+    origin_fraction: 0.560
+    direction: [0.10, 0.05, 0.99]
+    length: 0.050
+    lumen_radius: 0.0040
+  - name: brachiocephalic
+    origin_fraction: 0.615
+    direction: [0.30, -0.25, 0.92]
+    length: 0.045
+    lumen_radius: 0.0060
+
+# Measured from the generated centreline, not asserted a priori. Reproduce with:
+#   python -c "import sys; sys.path.insert(0,'source/catheter_nav_lab');
+#              from catheter_nav_lab.geometry.centerline import build_centerline as b;
+#              c=b(); print(c.station_count, c.total_length)"
+measured:
+  station_count: 144
+  total_arclength: 0.2860       # metres
+  min_curvature_radius: 0.0266  # metres, at the arch apex
+  min_non_local_clearance: 0.0236  # metres, descending limb to ascending limb
