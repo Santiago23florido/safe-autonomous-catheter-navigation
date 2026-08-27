@@ -107,8 +107,11 @@ conversions overwrite each other's ``Props/instanceable_meshes.usd``.
 CATHETER_URDF_PATH = GENERATED_DIR / "catheter_5f.urdf"
 """Generated serial-link catheter description. Text, but still generated, so untracked."""
 
-CATHETER_USD_PATH = GENERATED_DIR / "catheter_5f.usd"
-"""Catheter articulation as a USD stage, produced by the Isaac Lab URDF importer."""
+CATHETER_USD_PATH = GENERATED_DIR / "catheter_5f" / "catheter_5f.usd"
+"""Catheter articulation as a USD stage, produced by the Isaac Lab URDF importer.
+
+In its own directory, for the same reason as :data:`AORTA_USD_PATH`.
+"""
 
 _REQUIRED_ARTIFACTS: tuple[tuple[str, Path, str], ...] = (
     ("aortic phantom mesh", AORTA_MESH_PATH, "python scripts/build_phantom.py"),
