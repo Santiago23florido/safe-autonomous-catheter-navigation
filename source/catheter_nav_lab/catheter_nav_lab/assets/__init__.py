@@ -34,13 +34,22 @@ from .phantom_usd import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - import only needed for type checking
+    from .catheter import (
+        CATHETER_CFG,
+        CONTACT_SENSOR_CFG,
+        TIP_BODY_NAME,
+        get_catheter_cfg,
+        get_contact_sensor_cfg,
+    )
     from .phantom import PHANTOM_CFG, branch_cfgs, get_phantom_cfg
 
 __all__ = [
     "ARMATURE",
     "BENDING_DAMPING",
     "BENDING_STIFFNESS",
+    "CATHETER_CFG",
     "CATHETER_SPEC",
+    "CONTACT_SENSOR_CFG",
     "PHANTOM_CFG",
     "PHANTOM_CONTACT_OFFSET",
     "PHANTOM_REST_OFFSET",
@@ -52,12 +61,22 @@ __all__ = [
     "convert_catheter_urdf",
     "convert_vessel_mesh",
     "export_phantom_meshes",
+    "get_catheter_cfg",
+    "get_contact_sensor_cfg",
     "get_phantom_cfg",
+    "TIP_BODY_NAME",
     "tip_deflection",
     "write_catheter_urdf",
 ]
 
 _LAZY_PHANTOM = {"PHANTOM_CFG", "branch_cfgs", "get_phantom_cfg"}
+_LAZY_CATHETER = {
+    "CATHETER_CFG",
+    "CONTACT_SENSOR_CFG",
+    "TIP_BODY_NAME",
+    "get_catheter_cfg",
+    "get_contact_sensor_cfg",
+}
 
 
 def __getattr__(name: str):
@@ -66,4 +85,8 @@ def __getattr__(name: str):
         from . import phantom
 
         return getattr(phantom, name)
+    if name in _LAZY_CATHETER:
+        from . import catheter
+
+        return getattr(catheter, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
