@@ -26,6 +26,7 @@ if you need it. Either way the last line is ``VERDICT: PASS`` or ``VERDICT: FAIL
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -175,5 +176,13 @@ if __name__ == "__main__":
     try:
         status = main()
     finally:
-        simulation_app.close()
-    sys.exit(status)
+        # wait_for_replicator defaults to True, and that is what hangs here. None of these
+        # scripts use replicator, but the app waits for it anyway and the process never
+        # returns from close(), holding GPU memory until something kills it. Observed on
+        # this machine as four finished Isaac Sim processes pinning 5.7 GB of an 8 GB card,
+        # which then starved the next run.
+        simulation_app.close(wait_for_replicator=False)
+    # close() can still fail to return. os._exit is the guaranteed terminator and is safe
+    # here because stdout and stderr were switched to line buffering at the top of the file,
+    # so there is nothing left to flush.
+    os._exit(status)

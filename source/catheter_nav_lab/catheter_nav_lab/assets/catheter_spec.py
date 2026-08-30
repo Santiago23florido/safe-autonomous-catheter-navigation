@@ -330,19 +330,41 @@ Armature is chosen to bring it back into the resolvable band: requiring ``omega 
 gives ``J_eff >= k dt^2 = 1.681e-7``, hence an armature of 1.7e-7, which is 285 times the
 link's own inertia. The resulting ``omega dt`` is 0.993.
 
-Two things make this defensible rather than a fudge:
+**A correction, recorded because the obvious argument for the armature is wrong.** The
+tempting defence is that armature is a joint-space inertia and inertia does not appear in a
+static equilibrium, so the deflected shape must be unaffected. That is true of exact statics
+and false of this solver. Measured tip deflection under a 1e-4 N load, everything else held
+fixed (``scripts/validate_bending.py``):
 
-1. **Armature affects dynamics only, never statics.** Inertia does not appear in a static
-   equilibrium, so the deflected shape — the quantity that decides whether the catheter fits
-   the arch, and the quantity ``validate_bending.py`` measures — is exactly unchanged.
+===================  ==================  ==========
+armature (kg.m^2)    deflection (mm)     vs theory
+===================  ==================  ==========
+0                    161.6               +5167 %
+1.7e-8               5.62                +83 %
+1.7e-7               3.38                +10 %
+1.7e-6               3.32                +8 %
+===================  ==================  ==========
+
+PhysX does not solve statics; it integrates dynamics towards them. When ``omega dt`` is far
+above 1 the implicit joint drive is badly under-resolved and the chain reads as
+catastrophically softer than its stiffness says. The armature is what makes the drive
+resolvable, and the converged answer depends on it until it is large enough. Above about
+1.7e-7 the result stops moving, leaving a residual 8 to 10 % excess compliance that is a
+property of the solver rather than of the armature.
+
+So the honest statement of why this value is acceptable is:
+
+1. **The result converges, and the chosen value is past the knee.** Raising the armature
+   tenfold changes the deflection by under 2 %, so the model is no longer sensitive to it.
 2. **The slowed dynamics still resolve within one control step.** At ``zeta = 2`` the slow
-   root is 133 rad/s, a 7.5 ms time constant, against the 8.0 ms control period. So the
-   shaft reaches its equilibrium shape between actions, which is what a quasi-static bending
-   model needs.
+   root is 133 rad/s, a 7.5 ms time constant, against the 8.0 ms control period, so the
+   shaft reaches its equilibrium shape between actions and quasi-static bending stays a
+   legitimate description at the control level.
 
-The honest cost: transient bending response is roughly 17 times slower than physical. Any
-future work on dynamic instrument response has to revisit this, and the way out is a smaller
-timestep, not a larger armature.
+The costs, both recorded rather than hidden: transient bending response is roughly 17 times
+slower than physical, and the converged shaft is about 8 to 10 % more compliant than
+Euler-Bernoulli predicts. Work on dynamic instrument response, or on absolute force accuracy,
+has to revisit this. The way out is a smaller timestep, not a larger armature.
 """
 
 _EFFECTIVE_INERTIA = LINEAR_DENSITY * SEGMENT_LENGTH * SEGMENT_LENGTH**2 / 3.0 + ARMATURE
