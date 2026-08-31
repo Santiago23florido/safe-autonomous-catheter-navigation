@@ -1,0 +1,75 @@
+# Planning document only. The authoritative configuration is CATHETER_SPEC in
+# source/catheter_nav_lab/catheter_nav_lab/assets/catheter_spec.py, which is what the URDF
+# generator and the articulation configuration actually read, and where each number carries
+# its derivation. This file exists so the parameter set can be read at a glance and so a
+# future catheter variant has an obvious format to target. Nothing reads it at runtime.
+
+name: catheter_5f
+description: >
+  5 French diagnostic catheter modelled as a discrete elastic rod: 40 rigid links joined by
+  universal joints whose torsional springs reproduce Euler-Bernoulli bending.
+
+geometry:
+  outer_diameter: 0.0016667      # 5 Fr on the French/3 catalogue convention
+  inner_diameter: 0.0009652      # 0.038 inch guidewire lumen
+  outer_radius: 0.00083333
+  cross_section_area: 1.449976e-06
+  second_moment_of_area: 3.361578e-13   # pi (do^4 - di^4) / 64
+
+material:
+  youngs_modulus: 1.0e9          # effective flexural modulus of the composite shaft
+  flexural_rigidity: 3.361578e-04   # EI, N.m^2. Literature band for 5 Fr is 1e-4 .. 1e-3
+  linear_density: 3.5e-3         # kg/m, from a real braided shaft
+  effective_density: 2413.8      # derived, absorbs the braid and radiopaque filler
+
+discretisation:
+  segment_count: 40
+  segment_length: 0.008
+  total_length: 0.320
+  insertion_range: 0.290         # centreline is 0.286 m
+  discretisation_ratio: 0.962812 # (N-1)(2N-1) / (2N^2): the chain is 3.72 % stiff
+  sagitta_at_min_curvature: 3.008e-4   # L^2 / (8R) at R = 26.6 mm
+
+# The bending joints are passive springs and are never commanded. Isaac Lab initialises
+# every joint position target to zero, so an implicit PD with a zero target is exactly a
+# torsional spring towards the straight configuration.
+joints:
+  bending:
+    type: universal              # two orthogonal revolute joints per node
+    count: 78                    # 2 (N - 1)
+    stiffness: 4.201972e-02      # EI / L
+    damping: 3.386669e-04        # 2 zeta sqrt(k J_eff), zeta = 2
+    armature: 1.7e-07            # numerical, 285x the link inertia. See catheter_spec.py
+    limit: 1.0472                # +- 60 degrees per node
+  insertion:
+    type: prismatic
+    axis: [1, 0, 0]
+    range: [0.0, 0.290]
+    velocity_max: 0.020          # m/s
+  roll:
+    type: revolute
+    axis: [1, 0, 0]
+    range: [-62.832, 62.832]     # +- 10 turns
+    velocity_max: 6.2832         # rad/s, one revolution per second
+
+solver:
+  physics_dt: 0.002              # 500 Hz
+  control_decimation: 4          # 125 Hz policy rate, 8.0 ms
+  # Chosen together: with the armature above, the passive bending modes have a 7.5 ms time
+  # constant, so the shaft re-reaches equilibrium within one control step.
+  effective_bending_frequency: 496.3   # rad/s
+  omega_dt: 0.9926               # the resolvability criterion, must stay <= 1
+
+contact:
+  contact_offset: 2.0e-4
+  rest_offset: 0.0
+
+# Reproduce with:
+#   python -c "import sys; sys.path.insert(0,'source/catheter_nav_lab');
+#              from catheter_nav_lab.assets import catheter_spec as c;
+#              print(c.CATHETER_SPEC.flexural_rigidity, c.BENDING_STIFFNESS)"
+predicted:
+  # Static cantilever tip deflection for a 1e-4 N transverse tip force. This is what
+  # scripts/validate_bending.py measures, and it is exactly invariant to the armature.
+  tip_deflection_at_1e_4_N: 3.1284e-3   # metres
+  total_mass: 1.12e-3                    # kg
