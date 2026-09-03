@@ -1,0 +1,55 @@
+# Planning document only. The authoritative values live in CatheterNavEnvCfg.sim and in
+# catheter_spec.py. This file records the environment the project was developed and verified
+# against, so a future reader can tell whether a discrepancy is theirs or ours.
+
+environment:
+  isaac_lab: "2.3.2"          # isaaclab package 0.54.4
+  isaac_sim: "5.1.0"          # pip install
+  python: "3.11.15"           # conda env_isaaclab
+  torch: "2.7.0+cu128"
+  warp: "1.14.0"
+  trimesh: "4.5.1"
+  gymnasium: "1.2.1"
+  numpy: "1.26.0"             # Isaac Lab pins numpy<2
+  skrl: "2.1.0"
+  rsl_rl_lib: "5.0.1"
+  # Not installed: rl_games, stable-baselines3.
+  os: "Windows 11 Home 26200"
+  gpu: "NVIDIA GeForce RTX 4070 Laptop, 8 GB"
+  driver: "596.08"
+
+paths:
+  isaac_lab_root: "C:/isaaclab"
+  python_executable: "C:/Users/USER/miniconda3/envs/env_isaaclab/python.exe"
+  conda_hook: "C:/Users/USER/miniconda3/shell/condabin/conda-hook.ps1"
+  conda_env: env_isaaclab
+
+physics:
+  dt: 0.002
+  render_interval: 4
+  gravity: [0.0, 0.0, -9.81]   # the catheter disables gravity per-body
+  # PhysX applies external forces once per step by default, so the TGS position iterations
+  # do not all see the load. Enabled because the bending validation measures a converged
+  # equilibrium under an external load.
+  enable_external_forces_every_iteration: true
+
+articulation:
+  solver_position_iteration_count: 16
+  solver_velocity_iteration_count: 1
+  # Measured: the cantilever deflection is identical at 4, 8, 16 and 32 position iterations
+  # to four decimal places, so 16 is comfortable rather than necessary. What the answer does
+  # depend on is the joint armature. See docs/catheter_model.md.
+  enabled_self_collisions: false
+
+# GUI runs on this machine require both flags. The RTX/Vulkan path crashes at startup;
+# forcing Direct3D 12 works. Headless does not need them.
+gui_workaround:
+  rendering_mode: performance
+  kit_args: "--kit_args=--/app/vulkan=false"
+
+# NVIDIA's Isaac for Healthcare endoluminal workflow is the closest prior art and is
+# deliberately not used: it requires Ubuntu 22.04/24.04, Isaac Sim 6.0.1 and 16 GB of VRAM
+# minimum (48 GB recommended). Nothing in it runs on the hardware above.
+not_used:
+  i4h_workflows: "https://github.com/isaac-for-healthcare/i4h-workflows"
+  i4h_physics: "https://github.com/isaac-for-healthcare/i4h-physics-simulation"
