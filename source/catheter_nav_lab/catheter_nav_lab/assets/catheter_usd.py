@@ -13,8 +13,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..paths import CATHETER_URDF_PATH, CATHETER_USD_PATH
+from .catheter_spec import CONTACT_OFFSET, REST_OFFSET
 
-__all__ = ["convert_catheter_urdf"]
+__all__ = ["convert_catheter_urdf", "write_contact_offsets"]
 
 
 def convert_catheter_urdf(
@@ -95,4 +96,68 @@ def convert_catheter_urdf(
         ),
     )
     converter = UrdfConverter(cfg)
-    return Path(converter.usd_path)
+    produced = Path(converter.usd_path)
+    write_contact_offsets(produced)
+    return produced
+
+
+def write_contact_offsets(
+    usd_path: Path,
+    contact_offset: float = CONTACT_OFFSET,
+    rest_offset: float = REST_OFFSET,
+) -> int:
+    """Write the contact offsets into the generated stage, where they will stick.
+
+    This exists because setting ``collision_props`` on the spawner does **not** work for
+    this asset, and fails quietly. The Isaac Sim URDF importer authors each link's
+    geometry under an instanced ``visuals``/``collisions`` scope, and Isaac Lab's
+    ``modify_collision_properties`` skips instanced prims, logging a warning among
+    hundreds of startup lines and moving on. The result is a catheter that silently keeps
+    PhysX's default 0.02 m contact offset -- larger than the entire 0.011 m lumen radius
+    of the descending aorta, so every link would be permanently in contact and the cost
+    channel would report a constant force that means nothing.
+
+    The fix is to author the offsets in the layer that actually holds the geometry,
+    before it is ever referenced as an instance. The importer writes that layer next to
+    the stage under ``configuration/``.
+
+    Args:
+        usd_path: The stage produced by the importer.
+        contact_offset: Contact offset in metres.
+        rest_offset: Rest offset in metres.
+
+    Returns:
+        The number of collision prims modified.
+
+    Raises:
+        ValueError: If the offsets are not ordered as PhysX requires, or if no collision
+            prim was found -- which would mean the catheter has no colliders at all.
+    """
+    from pxr import PhysxSchema, Usd, UsdPhysics
+
+    if not contact_offset > rest_offset:
+        raise ValueError(
+        f"PhysX requires contact_offset > rest_offset, got {contact_offset} and "
+        f"{rest_offset}"
+        )
+
+    layers = sorted((usd_path.parent / "configuration").glob("*_physics.usd"))
+    targets = layers or [usd_path]
+
+    modified = 0
+    for layer in targets:
+        stage = Usd.Stage.Open(str(layer))
+        for prim in stage.Traverse():
+            if not prim.HasAPI(UsdPhysics.CollisionAPI):
+                continue
+            physx = PhysxSchema.PhysxCollisionAPI.Apply(prim)
+            physx.CreateContactOffsetAttr().Set(contact_offset)
+            physx.CreateRestOffsetAttr().Set(rest_offset)
+            modified += 1
+        stage.GetRootLayer().Save()
+
+    if modified == 0:
+        raise ValueError(
+            f"no collision prim found under {usd_path}; the catheter has no colliders"
+        )
+    return modified

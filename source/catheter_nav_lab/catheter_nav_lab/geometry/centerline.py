@@ -326,3 +326,55 @@ def build_centerline(
         wall_thickness=spec.wall_thickness,
         name=spec.name,
     )
+
+
+def entry_pose(
+    centerline: Centerline, standoff: float
+) -> tuple[tuple[float, float, float], tuple[float, float, float, float]]:
+    """Return where to anchor a catheter so its tip starts at the vessel entrance.
+
+    Without this the catheter is anchored at the environment origin pointing along +X, while
+    the aortic centreline starts at ``(-0.030, 0.015, 0.000)`` and climbs in +Z. The shaft
+    then advances through open space, never touches the wall, and the cost channel reports a
+    flat zero for the whole episode — which looks like a well-behaved run rather than a
+    misplaced asset.
+
+    The base is placed one full catheter length back along the entry tangent, so that at zero
+    insertion the tip sits exactly at the access point and every millimetre of insertion is a
+    millimetre of travel into the vessel.
+
+    Args:
+        centerline: The vessel centreline.
+        standoff: Distance to set the base back along the entry tangent, in metres. Pass the
+            catheter's total length.
+
+    Returns:
+        A ``(position, quaternion)`` pair, the quaternion in ``(w, x, y, z)`` order, giving
+        the pose that rotates the shaft's +X axis onto the entry tangent.
+    """
+    entry = centerline.points[0]
+    tangent = centerline.tangent[0]
+    position = entry - standoff * tangent
+
+    # Shortest rotation carrying +X onto the entry tangent.
+    axis = np.cross(np.array([1.0, 0.0, 0.0]), tangent)
+    axis_norm = float(np.linalg.norm(axis))
+    dot = float(np.clip(tangent[0], -1.0, 1.0))  # dot of +X with the tangent
+
+    if axis_norm < 1.0e-12:
+        # Parallel or antiparallel. Antiparallel needs a half turn about any perpendicular
+        # axis; +Z is as good as any and avoids a degenerate cross product.
+        quaternion = (1.0, 0.0, 0.0, 0.0) if dot > 0.0 else (0.0, 0.0, 0.0, 1.0)
+    else:
+        angle = np.arctan2(axis_norm, dot)
+        unit_axis = axis / axis_norm
+        half = angle / 2.0
+        sin_half = np.sin(half)
+        quaternion = (
+            float(np.cos(half)),
+            float(unit_axis[0] * sin_half),
+            float(unit_axis[1] * sin_half),
+            float(unit_axis[2] * sin_half),
+        )
+
+    return (float(position[0]), float(position[1]), float(position[2])), quaternion
