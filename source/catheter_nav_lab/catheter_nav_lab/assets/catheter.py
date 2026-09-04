@@ -27,9 +27,7 @@ from .catheter_spec import (
     BENDING_DAMPING,
     BENDING_STIFFNESS,
     CATHETER_SPEC,
-    CONTACT_OFFSET,
     INSERTION_SPEED_MAX,
-    REST_OFFSET,
     ROLL_RATE_MAX,
 )
 from .catheter_urdf import BEND_LIMIT
@@ -125,11 +123,14 @@ def get_catheter_cfg(
                 solver_velocity_iteration_count=SOLVER_VELOCITY_ITERATIONS,
                 fix_root_link=True,
             ),
-            collision_props=sim_utils.CollisionPropertiesCfg(
-                collision_enabled=True,
-                contact_offset=CONTACT_OFFSET,
-                rest_offset=REST_OFFSET,
-            ),
+            # No collision_props here, deliberately, and this is a trap worth naming.
+            # Setting them on the spawner does nothing for this asset and fails quietly: the
+            # URDF importer authors each link's geometry under an instanced visuals/collisions
+            # scope, and Isaac Lab's modify_collision_properties skips instanced prims with a
+            # warning buried in the startup log. The catheter would silently keep PhysX's
+            # 0.02 m default, which is larger than the 0.011 m lumen radius of the descending
+            # aorta. The offsets are written into the generated stage instead, by
+            # catheter_usd.write_contact_offsets.
         ),
         init_state=ArticulationCfg.InitialStateCfg(
             pos=spawn_position,

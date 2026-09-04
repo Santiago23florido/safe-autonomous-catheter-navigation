@@ -19,6 +19,11 @@ the reported cost look better the worse things actually got.
 from __future__ import annotations
 
 import torch
+from isaaclab.assets import Articulation
+from isaaclab.envs import DirectRLEnv
+from isaaclab.sensors import ContactSensor
+from isaaclab.utils.math import quat_apply_inverse
+
 from catheter_nav_lab.assets.catheter import TIP_BODY_NAME, tip_position_w
 from catheter_nav_lab.assets.catheter_spec import INSERTION_RANGE
 from catheter_nav_lab.geometry.centerline import build_centerline
@@ -28,10 +33,6 @@ from catheter_nav_lab.navigation.progress import (
     project_to_centerline,
 )
 from catheter_nav_lab.safety.cost_terms import compute_cost
-from isaaclab.assets import Articulation
-from isaaclab.envs import DirectRLEnv
-from isaaclab.sensors import ContactSensor
-from isaaclab.utils.math import quat_apply_inverse
 
 from .catheter_nav_env_cfg import CatheterNavEnvCfg
 
@@ -63,7 +64,11 @@ class CatheterNavEnv(DirectRLEnv):
         self._centerline = CenterlineTensors(build_centerline(), device=self.device)
         self._goal = self._centerline.goal
 
-        self._previous_action = torch.zeros(self.num_envs, 2, device=self.device)
+        # Allocated here, not on the first step: DirectRLEnv.reset calls _get_observations
+        # before any action has been supplied, so an attribute created in
+        # _pre_physics_step would not exist yet.
+        self._actions = torch.zeros(self.num_envs, 2, device=self.device)
+        self._velocity_target = torch.zeros(self.num_envs, 2, device=self.device)
         self._previous_insertion = torch.zeros(self.num_envs, device=self.device)
         self._episode_cost = torch.zeros(self.num_envs, device=self.device)
 
@@ -78,23 +83,42 @@ class CatheterNavEnv(DirectRLEnv):
     # ----------------------------------------------------------------------------------
 
     def _setup_scene(self) -> None:
-        """Instantiate the assets and register them with the scene.
+        """Instantiate the assets, spawn the phantom, and clone the environments.
+
+        The ordering follows Isaac Lab's direct-workflow contract and is not free-form: the
+        assets and the phantom go into the template environment first, ``clone_environments``
+        replicates them, and only then is anything else added. Spawning into
+        ``env_.*`` before the clone leaves every environment but the first empty, and the
+        articulation view then fails on construction rather than reporting anything useful.
 
         No ground plane is spawned, and that is deliberate rather than an omission. With no
         floor, no self-collision and no gravity on the catheter, every force the contact
         sensor reports comes from the vessel wall, which is the assumption the entire cost
         channel rests on.
         """
-        self._catheter = Articulation(self.cfg.scene.catheter)
-        self._contact_sensor = ContactSensor(self.cfg.scene.contact_sensor)
-
+        self._catheter = Articulation(self.cfg.catheter)
         self.scene.articulations["catheter"] = self._catheter
+
+        self._contact_sensor = ContactSensor(self.cfg.contact_sensor)
         self.scene.sensors["contact_sensor"] = self._contact_sensor
 
-        self.cfg.scene.phantom.spawn.func(
-            "/World/envs/env_.*/Phantom", self.cfg.scene.phantom.spawn
+        # The phantom has no Python handle: it is kinematic and never queried, so the
+        # cheapest path is to call the spawner directly and let everything physical stay
+        # baked into the USD.
+        self.cfg.phantom.spawn.func(
+            self.cfg.phantom.prim_path, self.cfg.phantom.spawn
         )
-        self.cfg.scene.dome_light.func("/World/Light", self.cfg.scene.dome_light)
+
+        self.scene.clone_environments(copy_from_source=False)
+        if self.device == "cpu":
+            # GPU simulation filters collisions between environments automatically; CPU
+            # simulation does not, and without this every catheter would collide with every
+            # other environment's phantom.
+            self.scene.filter_collisions(global_prim_paths=[])
+
+        self.cfg.dome_light.spawn.func(
+            self.cfg.dome_light.prim_path, self.cfg.dome_light.spawn
+        )
 
     # ----------------------------------------------------------------------------------
     # Action
@@ -107,7 +131,7 @@ class CatheterNavEnv(DirectRLEnv):
             actions: ``(num_envs, 2)`` in [-1, 1]. Slot 0 is insertion rate, slot 1 is roll
                 rate.
         """
-        self._actions = actions.clone().clamp(-1.0, 1.0)
+        self._actions[:] = actions.clamp(-1.0, 1.0)
         self._velocity_target = torch.stack(
             [
                 self._actions[:, 0] * self.cfg.insertion_speed_max,
@@ -202,14 +226,13 @@ class CatheterNavEnv(DirectRLEnv):
                 ahead_local.reshape(self.num_envs, -1),
                 goal_direction,
                 goal_distance,
-                self._previous_action,
+                self._actions,
                 torch.log1p(tip_force / scale).unsqueeze(1),
                 torch.log1p(shaft_force / scale).unsqueeze(1),
             ],
             dim=1,
         )
 
-        self._previous_action = self._actions.clone()
         return {"policy": observation}
 
     def _contact_forces(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -321,6 +344,6 @@ class CatheterNavEnv(DirectRLEnv):
 
         self._catheter.write_joint_state_to_sim(joint_pos, joint_vel, env_ids=env_ids)
 
-        self._previous_action[env_ids] = 0.0
+        self._actions[env_ids] = 0.0
         self._previous_insertion[env_ids] = joint_pos[:, self._insertion_id]
         self._episode_cost[env_ids] = 0.0

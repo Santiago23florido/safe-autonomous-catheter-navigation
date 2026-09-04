@@ -15,6 +15,13 @@ the cost to ``extras`` in six lines and keeps the two quantities visibly separat
 from __future__ import annotations
 
 import isaaclab.sim as sim_utils
+from isaaclab.assets import ArticulationCfg, AssetBaseCfg
+from isaaclab.envs import DirectRLEnvCfg
+from isaaclab.scene import InteractiveSceneCfg
+from isaaclab.sensors import ContactSensorCfg
+from isaaclab.sim import PhysxCfg, SimulationCfg
+from isaaclab.utils import configclass
+
 from catheter_nav_lab.assets.catheter import get_catheter_cfg, get_contact_sensor_cfg
 from catheter_nav_lab.assets.catheter_spec import (
     CATHETER_SPEC,
@@ -24,11 +31,8 @@ from catheter_nav_lab.assets.catheter_spec import (
     ROLL_RATE_MAX,
 )
 from catheter_nav_lab.assets.phantom import get_phantom_cfg
+from catheter_nav_lab.geometry.centerline import build_centerline, entry_pose
 from catheter_nav_lab.safety.cost_spec import COST_SPEC, EPISODE_LENGTH_S
-from isaaclab.envs import DirectRLEnvCfg
-from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sim import PhysxCfg, SimulationCfg
-from isaaclab.utils import configclass
 
 __all__ = ["CatheterNavEnvCfg", "OBSERVATION_LAYOUT", "OBSERVATION_DIM"]
 
@@ -49,7 +53,7 @@ OBSERVATION_LAYOUT: tuple[tuple[str, int, str], ...] = (
     ("lookahead_30mm", 3, "centreline tangent 30 mm ahead, in the tip frame"),
     ("goal_direction", 3, "unit vector from tip to goal, in the tip frame"),
     ("goal_distance", 1, "distance from tip to goal, metres"),
-    ("previous_action", 2, "the action applied on the previous step"),
+    ("previous_action", 2, "the action that produced this state"),
     ("tip_force", 1, "log1p(tip contact force / F_safe)"),
     ("shaft_force", 1, "log1p(peak shaft contact force / F_safe)"),
 )
@@ -76,28 +80,32 @@ cost signal from the policy is asking for a controller with no way to close the 
 OBSERVATION_DIM = sum(width for _, width, _ in OBSERVATION_LAYOUT)
 """Total observation width. 38 at the current layout."""
 
+ENV_NAMESPACE = "/World/envs/env_.*"
+"""Prim path pattern matching every cloned environment."""
+
+TEMPLATE_ENV = "/World/envs/env_0"
+"""The template environment. Assets spawned here are replicated by clone_environments."""
+
+ENTRY_POSITION, ENTRY_ROTATION = entry_pose(build_centerline(), CATHETER_SPEC.total_length)
+"""Where the catheter base sits, and how it is oriented.
+
+One full catheter length back along the entry tangent, so that at zero insertion the tip
+is exactly at the vessel access point and every millimetre of insertion is a millimetre
+of travel into the vessel.
+
+This is not cosmetic. Left at the origin pointing along +X -- the default -- the shaft
+advances through open space while the aorta climbs in +Z, never touches the wall, and the
+cost channel reports a flat zero for a whole episode. That reads as a well-behaved run
+rather than as a misplaced asset, which is exactly the kind of silence this project tries
+not to leave lying around.
+"""
+
 LOOKAHEAD_DISTANCES = (0.005, 0.015, 0.030)
 """Look-ahead distances in metres, matching the three ``lookahead_*`` observation slots.
 
 5, 15 and 30 mm span from just past the tip to about one arch radius ahead, which is roughly
 the range a fluoroscopic view conveys.
 """
-
-
-@configclass
-class CatheterNavSceneCfg(InteractiveSceneCfg):
-    """Scene: one phantom, one catheter and one contact sensor per environment.
-
-    ``replicate_physics`` stays at its default ``True``, which is one of the main reasons the
-    catheter is an articulation rather than a finite-element deformable: a deformable would
-    force it off and make cloning expensive.
-    """
-
-    phantom = get_phantom_cfg()
-    catheter = get_catheter_cfg()
-    contact_sensor = get_contact_sensor_cfg()
-
-    dome_light = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.9, 0.92, 0.95))
 
 
 @configclass
@@ -132,7 +140,38 @@ class CatheterNavEnvCfg(DirectRLEnvCfg):
     # 16 environments is the declared default for an 8 GB card carrying 80 degrees of freedom
     # and a 13824-triangle static collider per environment. scripts/smoke_env.py measures the
     # actual throughput and peak VRAM so the number can be raised from data.
-    scene: InteractiveSceneCfg = CatheterNavSceneCfg(num_envs=16, env_spacing=0.6)
+    #
+    # The scene carries no assets, which is the direct-workflow convention rather than an
+    # omission: InteractiveScene._add_entities_from_cfg walks the scene cfg fields and builds
+    # everything it finds, so listing the catheter here and also constructing it in
+    # _setup_scene would spawn it twice. Direct environments declare their assets as
+    # top-level cfg fields and instantiate them themselves.
+    scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=16, env_spacing=0.6)
+
+    # Explicit prim paths rather than the {ENV_REGEX_NS} placeholder. The placeholder is
+    # substituted by InteractiveScene when it walks the scene cfg fields, and these assets
+    # deliberately do not live there, so nothing would resolve it and the spawner would be
+    # handed a path that is not global.
+    catheter: ArticulationCfg = get_catheter_cfg(
+        prim_path=f"{ENV_NAMESPACE}/Catheter",
+        spawn_position=ENTRY_POSITION,
+        spawn_rotation=ENTRY_ROTATION,
+    )
+    """The catheter articulation, one per environment."""
+
+    contact_sensor: ContactSensorCfg = get_contact_sensor_cfg(
+        prim_path=f"{ENV_NAMESPACE}/Catheter/link_.*"
+    )
+    """Contact reporting on all 40 shaft links."""
+
+    phantom: AssetBaseCfg = get_phantom_cfg(prim_path=f"{TEMPLATE_ENV}/Phantom")
+    """The vessel phantom, spawned into the template environment and cloned from there."""
+
+    dome_light: AssetBaseCfg = AssetBaseCfg(
+        prim_path="/World/Light",
+        spawn=sim_utils.DomeLightCfg(intensity=2000.0, color=(0.9, 0.92, 0.95)),
+    )
+    """Scene lighting. Global rather than per-environment; it is not physical."""
 
     insertion_speed_max = INSERTION_SPEED_MAX
     """Action scale for slot 0, metres per second."""
