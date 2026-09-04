@@ -198,6 +198,8 @@ def test_the_readme_states_the_boundary() -> None:
     A claim in prose that nothing verifies is a claim that will eventually be wrong. This
     ties the two together, so deleting the claim or deleting the checks both show up.
     """
-    readme = (ROOT / "README.md").read_text(encoding="utf-8").lower()
+    # Whitespace is collapsed first: the claim is wrapped across a line break in the README,
+    # and a test that forced prose not to wrap would be a test worth working around.
+    readme = re.sub(r"\s+", " ", (ROOT / "README.md").read_text(encoding="utf-8").lower())
     assert "no reinforcement learning" in readme
     assert "phase 1" in readme
