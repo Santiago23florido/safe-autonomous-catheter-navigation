@@ -25,6 +25,7 @@ from isaaclab.utils import configclass
 from catheter_nav_lab.assets.catheter import get_catheter_cfg, get_contact_sensor_cfg
 from catheter_nav_lab.assets.catheter_spec import (
     CATHETER_SPEC,
+    CATHETER_SPECS,
     CONTROL_DECIMATION,
     INSERTION_SPEED_MAX,
     PHYSICS_DT,
@@ -203,6 +204,41 @@ class CatheterNavEnvCfg(DirectRLEnvCfg):
     catheter_radius = CATHETER_SPEC.outer_radius
     """Shaft outer radius, used for wall clearance."""
 
+    catheter_variant: str = CATHETER_SPEC.name
+    """Which catheter, by :data:`~catheter_nav_lab.assets.catheter_spec.CATHETER_SPECS` name.
+
+    ``"catheter_5f"`` has a twist joint at every node. ``"catheter_5f_rigid"`` is the Phase 1
+    chain, kept for ablations. Change it with :meth:`use_catheter_variant`, which also swaps
+    the articulation configuration; setting the string alone would leave the two out of step,
+    and the environment refuses to start when they are.
+    """
+
+    twist_coupling: bool = True
+    """Make the twist springs act on the discrete-elastic-rod twist.
+
+    ``False`` is an ablation only: the springs then hold the raw twist-joint coordinate at
+    zero, which turns the Cardan offset of each bending pair into a spurious cogging torque.
+    See :mod:`catheter_nav_lab.mechanics.torsion`. Ignored by the rigid variant.
+    """
+
+    def use_catheter_variant(self, name: str) -> None:
+        """Switch the catheter, keeping its prim path and its pose at the vessel entrance.
+
+        Args:
+            name: A key of ``CATHETER_SPECS``.
+
+        Raises:
+            KeyError: If ``name`` is not a known variant.
+        """
+        spec = CATHETER_SPECS[name]
+        self.catheter_variant = name
+        self.catheter = get_catheter_cfg(
+            prim_path=f"{ENV_NAMESPACE}/Catheter",
+            spawn_position=ENTRY_POSITION,
+            spawn_rotation=ENTRY_ROTATION,
+            spec=spec,
+        )
+
     def __post_init__(self) -> None:
         """Wire the viewer to the phantom and validate the derived sizes."""
         self.viewer.eye = (0.30, -0.35, 0.18)
@@ -211,4 +247,9 @@ class CatheterNavEnvCfg(DirectRLEnvCfg):
             raise ValueError(
                 f"the observation width {self.observation_space} does not match the layout "
                 f"total {OBSERVATION_DIM}"
+            )
+        if self.catheter_variant not in CATHETER_SPECS:
+            raise ValueError(
+                f"unknown catheter variant {self.catheter_variant!r}; "
+                f"choose one of {sorted(CATHETER_SPECS)}"
             )
