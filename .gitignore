@@ -36,3 +36,6 @@ outputs/
 .idea/
 Thumbs.db
 desktop.ini
+
+# Local working ledger of what worked and what failed (lessons-ledger). Never committed.
+LESSONS.md
