@@ -21,8 +21,11 @@ __all__ = [
     "AORTA_USD_PATH",
     "BRANCH_MESH_PATHS",
     "BRANCH_USD_PATHS",
+    "CATHETER_RIGID_URDF_PATH",
+    "CATHETER_RIGID_USD_PATH",
     "CATHETER_URDF_PATH",
     "CATHETER_USD_PATH",
+    "catheter_asset_paths",
     "GENERATED_DIR",
     "REPO_ROOT",
     "describe_missing_artifacts",
@@ -104,14 +107,31 @@ Same reason as :data:`AORTA_USD_PATH`: a shared output directory would make the 
 conversions overwrite each other's ``Props/instanceable_meshes.usd``.
 """
 
-CATHETER_URDF_PATH = GENERATED_DIR / "catheter_5f.urdf"
-"""Generated serial-link catheter description. Text, but still generated, so untracked."""
 
-CATHETER_USD_PATH = GENERATED_DIR / "catheter_5f" / "catheter_5f.usd"
-"""Catheter articulation as a USD stage, produced by the Isaac Lab URDF importer.
+def catheter_asset_paths(name: str) -> tuple[Path, Path]:
+    """Return the ``(urdf, usd)`` paths of a catheter variant, by its spec name.
 
-In its own directory, for the same reason as :data:`AORTA_USD_PATH`.
+    Each variant gets its own USD directory, for the same reason as :data:`AORTA_USD_PATH`.
+
+    Args:
+        name: :attr:`CatheterSpec.name`, e.g. ``"catheter_5f"``.
+
+    Returns:
+        The generated description and stage paths. Neither is created.
+    """
+    return GENERATED_DIR / f"{name}.urdf", GENERATED_DIR / name / f"{name}.usd"
+
+
+CATHETER_URDF_PATH, CATHETER_USD_PATH = catheter_asset_paths("catheter_5f")
+"""The current catheter's generated description and USD articulation.
+
+The URDF is text, but still generated, so untracked. The stage is produced by the Isaac Lab
+URDF importer, in its own directory for the same reason as :data:`AORTA_USD_PATH`.
 """
+
+CATHETER_RIGID_URDF_PATH, CATHETER_RIGID_USD_PATH = catheter_asset_paths("catheter_5f_rigid")
+"""The torsionally rigid Phase 1 chain, built only for ablations
+(``scripts/build_catheter.py --variant rigid``). Not a required artefact."""
 
 _REQUIRED_ARTIFACTS: tuple[tuple[str, Path, str], ...] = (
     ("aortic phantom mesh", AORTA_MESH_PATH, "python scripts/build_phantom.py"),

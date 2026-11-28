@@ -314,3 +314,139 @@ def test_spec_rejects_an_impossible_catheter() -> None:
         cs.CatheterSpec("bad", 0.002, 0.001, 1e9, 3.5e-3, 1, 0.008, 0.29)
     with pytest.raises(ValueError, match="lengths must be positive"):
         cs.CatheterSpec("bad", 0.002, 0.001, 1e9, 3.5e-3, 40, 0.0, 0.29)
+
+
+# --------------------------------------------------------------------------------------
+# Torsion
+# --------------------------------------------------------------------------------------
+
+
+def test_polar_moment_is_twice_the_second_moment() -> None:
+    """``J = pi (d_o^4 - d_i^4) / 32``, which for an annulus is exactly ``2 I``.
+
+    Recomputed from the diameters rather than from ``I``, so the factor of two is a result
+    and not an assumption.
+    """
+    expected = math.pi * (SPEC.outer_diameter**4 - SPEC.inner_diameter**4) / 32.0
+    assert SPEC.polar_moment == pytest.approx(expected, rel=1e-12)
+    assert SPEC.polar_moment == pytest.approx(2.0 * SPEC.second_moment, rel=1e-12)
+    assert SPEC.polar_moment == pytest.approx(6.723156e-13, rel=1e-6)
+
+
+def test_torsional_rigidity_is_the_isotropic_value() -> None:
+    """``GJ = E J / (2 (1 + nu))``, so ``GJ / EI = 1 / (1 + nu) = 0.714`` at nu = 0.4.
+
+    The ratio is the quantity a braid changes, so it is pinned separately from the product:
+    a future measured value should move this test, deliberately.
+    """
+    shear_modulus = SPEC.youngs_modulus / (2.0 * (1.0 + SPEC.poisson_ratio))
+    assert SPEC.torsional_rigidity == pytest.approx(shear_modulus * SPEC.polar_moment, rel=1e-12)
+    assert SPEC.torsional_rigidity == pytest.approx(2.401127e-4, rel=1e-6)
+    assert SPEC.torsional_rigidity / SPEC.flexural_rigidity == pytest.approx(1.0 / 1.4, rel=1e-12)
+
+
+def test_poisson_ratio_is_a_polymer_value() -> None:
+    """Between 0.35 and 0.45, the band of the thermoplastics a shaft is made of."""
+    assert 0.35 <= cs.POISSON_RATIO <= 0.45
+    assert SPEC.poisson_ratio == cs.POISSON_RATIO
+
+
+def test_twist_stiffness_is_GJ_over_L() -> None:
+    """The torsional counterpart of ``k = EI / L``, and Bergou's ``beta / L`` per node.
+
+    The discrete twisting energy is ``sum beta m_i^2 / lbar_i`` with ``lbar_i = 2 L`` for
+    equal links; writing it as ``sum k_t m_i^2 / 2`` gives ``k_t = beta / L``.
+    """
+    beta = SPEC.torsional_rigidity
+    lbar = 2.0 * SPEC.segment_length
+    m = 0.01
+    assert 0.5 * cs.TWIST_STIFFNESS * m**2 == pytest.approx(beta * m**2 / lbar, rel=1e-12)
+    assert cs.TWIST_STIFFNESS == pytest.approx(SPEC.torsional_rigidity / SPEC.segment_length)
+    assert cs.TWIST_STIFFNESS == pytest.approx(3.001409e-2, rel=1e-6)
+    assert SPEC.twist_stiffness == pytest.approx(cs.TWIST_STIFFNESS, rel=1e-15)
+
+
+def test_torsion_discretisation_ratio_is_the_series_spring_count() -> None:
+    """``N - 1`` springs of ``L / GJ`` against a continuum of ``N L / GJ``.
+
+    Summed spring by spring rather than taken from the closed form.
+    """
+    n = SPEC.segment_count
+    discrete = sum(SPEC.segment_length / SPEC.torsional_rigidity for _ in range(n - 1))
+    continuum = n * SPEC.segment_length / SPEC.torsional_rigidity
+    assert cs.torsion_discretisation_ratio(n) == pytest.approx(discrete / continuum, rel=1e-12)
+    assert 1.0 - cs.torsion_discretisation_ratio(n) == pytest.approx(0.025, rel=1e-12)
+
+
+def test_predicted_tip_twist() -> None:
+    """0.1299 rad (7.4 degrees) under a 1e-4 N.m tip torque: what validate_torsion measures."""
+    expected = 1.0e-4 * (SPEC.segment_count - 1) / cs.TWIST_STIFFNESS
+    assert cs.tip_twist(1.0e-4) == pytest.approx(expected, rel=1e-12)
+    assert cs.tip_twist(1.0e-4) == pytest.approx(0.129939, rel=1e-5)
+    assert cs.tip_twist(2.0e-4) == pytest.approx(2.0 * cs.tip_twist(1.0e-4), rel=1e-12)
+
+
+def _link_polar_inertia() -> float:
+    radius_sq = SPEC.outer_radius**2 + (SPEC.inner_diameter / 2.0) ** 2
+    return SPEC.segment_mass * radius_sq / 2.0
+
+
+def test_the_twist_armature_makes_the_twist_mode_resolvable() -> None:
+    """``omega dt <= 1`` with the armature, and wildly not without it (``omega dt ~ 96``)."""
+    bare = math.sqrt(cs.TWIST_STIFFNESS / _link_polar_inertia())
+    effective = math.sqrt(cs.TWIST_STIFFNESS / (_link_polar_inertia() + cs.TWIST_ARMATURE))
+    assert bare * cs.PHYSICS_DT > 50.0
+    assert effective * cs.PHYSICS_DT <= 1.0
+    assert effective * cs.PHYSICS_DT == pytest.approx(0.99604, rel=1e-4)
+
+
+def test_the_twist_armature_is_the_smallest_value_that_works() -> None:
+    """``k_t dt^2`` rounded up to three significant figures, and no larger."""
+    required = cs.TWIST_STIFFNESS * cs.PHYSICS_DT**2 - _link_polar_inertia()
+    assert cs.TWIST_ARMATURE >= required
+    assert cs.TWIST_ARMATURE - required < 1.0e-9
+    assert float(f"{cs.TWIST_ARMATURE:.3g}") == cs.TWIST_ARMATURE
+
+
+def test_twist_is_overdamped_and_settles_within_one_control_step() -> None:
+    """``zeta = 2`` and a slow-root time constant under 8 ms. Measured: 7.49 ms."""
+    effective = _link_polar_inertia() + cs.TWIST_ARMATURE
+    omega = math.sqrt(cs.TWIST_STIFFNESS / effective)
+    zeta = cs.TWIST_DAMPING / (2.0 * math.sqrt(cs.TWIST_STIFFNESS * effective))
+    slow_root = omega * (zeta - math.sqrt(zeta**2 - 1.0))
+    assert zeta == pytest.approx(2.0, rel=1e-9)
+    assert 1.0 / slow_root < cs.PHYSICS_DT * cs.CONTROL_DECIMATION
+    assert 1.0 / slow_root == pytest.approx(7.494e-3, rel=1e-3)
+
+
+def test_the_rigid_variant_differs_only_in_torsion() -> None:
+    """Same bending, mass and geometry; only the twist joints go.
+
+    That is what makes a measured difference between the two attributable to the twist
+    degree of freedom and nothing else.
+    """
+    rigid = cs.CATHETER_SPEC_RIGID
+    assert not rigid.torsional_compliance and SPEC.torsional_compliance
+    for field in (
+        "outer_diameter",
+        "inner_diameter",
+        "youngs_modulus",
+        "linear_density",
+        "segment_count",
+        "segment_length",
+        "insertion_range",
+        "poisson_ratio",
+    ):
+        assert getattr(rigid, field) == getattr(SPEC, field), field
+    assert (SPEC.body_count, SPEC.dof_count) == (120, 119)
+    assert (rigid.body_count, rigid.dof_count) == (81, 80)
+    assert set(cs.CATHETER_SPECS) == {"catheter_5f", "catheter_5f_rigid"}
+
+
+def test_spec_rejects_an_impossible_poisson_ratio() -> None:
+    """Isotropic elasticity bounds nu to (-1, 0.5]; outside it G would be negative or J
+    meaningless."""
+    with pytest.raises(ValueError, match="Poisson ratio"):
+        cs.CatheterSpec("bad", 0.002, 0.001, 1e9, 3.5e-3, 40, 0.008, 0.29, poisson_ratio=0.6)
+    with pytest.raises(ValueError, match="Poisson ratio"):
+        cs.CatheterSpec("bad", 0.002, 0.001, 1e9, 3.5e-3, 40, 0.008, 0.29, poisson_ratio=-1.0)

@@ -8,7 +8,11 @@ can be reviewed and checked on a machine with no simulator.
 The model is a **discrete elastic rod**: a chain of short rigid links joined by torsional
 springs. It is not a Cosserat rod and does not pretend to be. What it does have is an exact
 correspondence to Euler-Bernoulli bending in the static limit, which is derived below and
-measured by ``scripts/validate_bending.py``.
+measured by ``scripts/validate_bending.py``, and — since the torsion revision — a twist
+degree of freedom at every node whose spring acts on the discrete-elastic-rod twist of
+Bergou et al. (2008), so the shaft stores torque and transmits roll through a bend without
+the Cardan error a universal-joint chain otherwise has. See the *Torsion* section below and
+``docs/torsion_model.md``.
 
 Why an articulation rather than a finite-element deformable, given that NVIDIA's own
 endoluminal work uses an XPBD Cosserat rod: Isaac Lab's ``DeformableObject`` is documented
@@ -22,27 +26,38 @@ is real and is recorded in ``docs/catheter_model.md``.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 __all__ = [
     "ARMATURE",
     "BENDING_DAMPING",
     "BENDING_STIFFNESS",
     "CATHETER_SPEC",
+    "CATHETER_SPEC_RIGID",
+    "CATHETER_SPECS",
     "CONTACT_OFFSET",
     "CONTROL_DECIMATION",
     "INSERTION_RANGE",
     "PHYSICS_DT",
+    "POISSON_RATIO",
     "REST_OFFSET",
     "ROLL_RATE_MAX",
     "SEGMENT_COUNT",
     "SEGMENT_LENGTH",
+    "TWIST_ARMATURE",
+    "TWIST_DAMPING",
+    "TWIST_STIFFNESS",
     "CatheterSpec",
     "bending_stiffness",
     "discretisation_ratio",
     "link_inertia",
+    "polar_moment_of_area",
     "second_moment_of_area",
     "tip_deflection",
+    "tip_twist",
+    "torsion_discretisation_ratio",
+    "torsional_rigidity",
+    "twist_stiffness",
 ]
 
 # --------------------------------------------------------------------------------------
@@ -138,8 +153,9 @@ PHYSICS_DT = 1.0 / 500.0
 
 Bounded from above by tunnelling: at ``V_MAX`` the tip travels ``0.020 * 0.002 = 40
 micrometres`` per substep, which is 1/21 of the catheter radius, so a link cannot pass
-through the 2 mm vessel wall between substeps. Bounded from below by cost; 500 Hz with 80
-degrees of freedom per environment is already the expensive part of a step.
+through the 2 mm vessel wall between substeps. Bounded from below by cost; 500 Hz with 119
+degrees of freedom per environment (80 before the torsion revision) is already the expensive
+part of a step.
 """
 
 CONTROL_DECIMATION = 4
@@ -148,7 +164,8 @@ CONTROL_DECIMATION = 4
 The number is chosen together with :data:`ARMATURE`: the passive bending modes settle in
 7.5 ms, just inside the 8 ms control period, so the shaft re-reaches its equilibrium shape
 within one action. That is what makes it legitimate to treat bending as quasi-static at the
-control level.
+control level. :data:`TWIST_ARMATURE` is chosen by the same rule, so the twist modes settle
+in 7.5 ms as well.
 """
 
 # --------------------------------------------------------------------------------------
@@ -383,6 +400,211 @@ the less realistic choice.
 SEGMENT_MASS = LINEAR_DENSITY * SEGMENT_LENGTH
 """Mass of one link in kilograms, 2.80e-5 kg. Total catheter mass 1.12 g."""
 
+# --------------------------------------------------------------------------------------
+# Torsion
+# --------------------------------------------------------------------------------------
+#
+# What was missing. Until this revision every interior node was a universal joint (pitch
+# then yaw) and nothing else, so the shaft had no degree of freedom about its own axis.
+# That has two consequences, and only the first was recorded at the time:
+#
+# 1. No torque storage. A real shaft winds up when friction resists rotation and releases
+#    the stored energy as whip; the chain could do neither.
+# 2. Roll was never transmitted 1:1. A universal joint is a Cardan joint: through a bend it
+#    transmits rotation non-uniformly, ``tan(phi_out) = tan(phi_in) / cos(beta)``. Chained
+#    along the arch the errors add, and the tip spin oscillates around the commanded roll
+#    by up to 13 degrees over ten nodes at the tightest arch curvature. The exact identity,
+#    proved in ``tests/test_torsion.py``, is that the tip spin error equals the sum of the
+#    intrinsic twists ``tau(a, b)`` of the universal joints, defined in
+#    :mod:`catheter_nav_lab.mechanics.torsion`.
+#
+# The model now follows Discrete Elastic Rods (Bergou, Wardetzky, Robinson, Audoly and
+# Grinspun, ACM TOG 27(3):63, 2008, sections 4.2.2 and 5): the twist at node ``i`` is the
+# angle ``m_i`` between the material frame of the child link and the parent's material
+# frame parallel-transported onto it, and the twisting energy is
+# ``sum_i beta m_i^2 / lbar_i`` with ``lbar_i = 2 L`` for equal links, i.e. a spring of
+# stiffness ``beta / L`` per node with ``beta = GJ``. A third revolute joint about the child
+# link's own axis carries ``m_i``; the correction that makes its spring act on ``m_i``
+# rather than on the raw joint coordinate is applied by
+# :class:`catheter_nav_lab.mechanics.torsion.TorsionCoupling`.
+
+POISSON_RATIO = 0.4
+"""Effective Poisson ratio of the shaft, used only to derive the torsional rigidity.
+
+For an isotropic tube ``G = E / (2 (1 + nu))`` and the polar moment of the annulus is
+exactly twice its second moment, ``J = 2 I``, so ``GJ / EI = 1 / (1 + nu)``. Thermoplastic
+shaft polymers sit at roughly ``nu = 0.35 .. 0.45``; 0.4 gives ``GJ / EI = 0.714``.
+
+**This is an isotropic estimate of a composite, and the weakest number in the torsion
+model.** A braided shaft is not isotropic: Carey, Fahim and Munro (J Biomed Mater Res B
+70B:73-81, 2004) design braided catheters against *separate* axial, flexural and torsional
+rigidity targets, which is exactly the freedom a braid gives a designer, and Chen, Bretl and
+Pham (arXiv:2310.00911) identify the twist-to-bend stiffness ratio of real cables as its own
+parameter. No measured ``GJ`` for a 5 Fr braided diagnostic catheter could be obtained for
+this revision — the two primary sources with commercial-catheter measurements were not
+accessible — so the ratio is exposed as :attr:`CatheterSpec.poisson_ratio` rather than
+buried, and every windup the model predicts scales as ``1 / GJ``.
+"""
+
+
+def polar_moment_of_area(
+    outer_diameter: float = OUTER_DIAMETER, inner_diameter: float = INNER_DIAMETER
+) -> float:
+    """Return the polar moment of area of the annular cross-section.
+
+    ``J = pi (d_o^4 - d_i^4) / 32``, exactly twice :func:`second_moment_of_area`. For a
+    circular section the torsion constant equals the polar moment, so no warping
+    correction is needed.
+
+    Args:
+        outer_diameter: Outer diameter in metres.
+        inner_diameter: Lumen diameter in metres.
+
+    Returns:
+        The polar moment of area in metres to the fourth.
+    """
+    return math.pi * (outer_diameter**4 - inner_diameter**4) / 32.0
+
+
+def torsional_rigidity(
+    youngs_modulus: float = YOUNGS_MODULUS,
+    poisson_ratio: float = POISSON_RATIO,
+    outer_diameter: float = OUTER_DIAMETER,
+    inner_diameter: float = INNER_DIAMETER,
+) -> float:
+    """Return ``GJ`` for an isotropic tube, in newton metres squared.
+
+    ``G = E / (2 (1 + nu))`` and ``J`` from :func:`polar_moment_of_area`. At the default
+    values ``GJ = EI / 1.4 = 2.4011e-4 N.m^2``.
+
+    Args:
+        youngs_modulus: Effective modulus in pascals.
+        poisson_ratio: Effective Poisson ratio.
+        outer_diameter: Outer diameter in metres.
+        inner_diameter: Lumen diameter in metres.
+
+    Returns:
+        The torsional rigidity in newton metres squared.
+    """
+    shear_modulus = youngs_modulus / (2.0 * (1.0 + poisson_ratio))
+    return shear_modulus * polar_moment_of_area(outer_diameter, inner_diameter)
+
+
+def twist_stiffness(
+    rigidity: float | None = None, segment_length: float = SEGMENT_LENGTH
+) -> float:
+    """Return the spring constant at each twist joint, in newton metres per radian.
+
+    **Derivation.** A shaft of torsional rigidity ``GJ`` twisted uniformly at rate ``m'``
+    carries torque ``T = GJ m'``. Over one segment the relative rotation is ``m = m' L``,
+    so ``k_t = T / m = GJ / L`` — the same identity as :func:`bending_stiffness`, and the
+    same per-node spring that the discrete twisting energy of Bergou et al. (2008),
+    ``beta m_i^2 / lbar_i`` with ``lbar_i = 2 L``, reduces to.
+
+    Args:
+        rigidity: ``GJ`` in newton metres squared. Defaults to the 5 Fr value.
+        segment_length: Link length in metres.
+
+    Returns:
+        The twist spring constant in newton metres per radian.
+    """
+    if rigidity is None:
+        rigidity = torsional_rigidity()
+    return rigidity / segment_length
+
+
+def torsion_discretisation_ratio(segment_count: int = SEGMENT_COUNT) -> float:
+    """Return the ratio of discrete to continuum twist under an end torque.
+
+    ``N`` links carry ``N - 1`` twist springs in series, so the chain twists by
+    ``T (N - 1) / k_t`` where the continuum twists by ``T N L / GJ``: the ratio is
+    ``(N - 1) / N``, 0.975 at N = 40. The chain is 2.5 % stiff in torsion, against 3.72 %
+    in bending, and for the same reason: the first and last half-links are rigid.
+
+    Args:
+        segment_count: Number of links.
+
+    Returns:
+        The dimensionless ratio, in (0, 1).
+    """
+    return (segment_count - 1) / segment_count
+
+
+def tip_twist(
+    torque: float,
+    rigidity: float | None = None,
+    total_length: float = TOTAL_LENGTH,
+    segment_count: int = SEGMENT_COUNT,
+) -> float:
+    """Predict the static twist of the clamped chain under a pure torque at the tip.
+
+    ``T L_total / GJ`` corrected by :func:`torsion_discretisation_ratio`. Unlike the bending
+    prediction this one is independent of where on the distal link the torque acts, because
+    a pure couple has no lever arm. It is what ``scripts/validate_torsion.py`` measures.
+
+    Args:
+        torque: Axial torque at the tip, in newton metres.
+        rigidity: ``GJ`` in newton metres squared. Defaults to the 5 Fr value.
+        total_length: Catheter length in metres.
+        segment_count: Number of links.
+
+    Returns:
+        The predicted tip twist in radians, relative to the proximal link.
+    """
+    if rigidity is None:
+        rigidity = torsional_rigidity()
+    return torque * total_length / rigidity * torsion_discretisation_ratio(segment_count)
+
+
+TWIST_STIFFNESS = twist_stiffness()
+"""Spring constant at each twist joint, 3.0014e-2 N.m/rad.
+
+``GJ / L`` with ``GJ = 2.4011e-4 N.m^2`` and ``L = 0.008 m``. Unlike the bending springs,
+the twist springs do **not** hold a zero target: the target is rewritten every physics step
+by :class:`catheter_nav_lab.mechanics.torsion.TorsionCoupling` so that the spring acts on
+the discrete-elastic-rod twist ``m_i`` rather than on the joint coordinate. Holding zero
+instead would turn the Cardan error of the two bending joints into a spurious cogging torque
+of up to ``k_t * beta^2 / 4`` per node — 6.8e-4 N.m at the tightest arch node, ten times
+the friction torque of one wall contact at the measured Phase 1 peak force
+(``0.5 * 0.145 N * 0.83 mm = 6e-5 N.m``), which is exactly the signal the twist exists to
+resolve.
+"""
+
+TWIST_ARMATURE = 1.21e-7
+"""Additional joint-space inertia at each twist joint, in kilogram metres squared.
+
+The same rule as :data:`ARMATURE`, for the same reason. A link's inertia about its own axis
+is ``m (r_o^2 + r_i^2) / 2 = 1.3e-11 kg.m^2``, which puts the bare twist mode at
+``sqrt(k_t / J) = 4.8e4 rad/s`` and ``omega dt = 96`` — far worse than bending, because a
+thin shaft has almost no polar inertia. That mode is physical in kind (a torsional wave
+crosses the real shaft in well under a millisecond) but irrelevant in effect: Bergou et al.
+(2008, section 5) treat the material frame as quasi-static precisely because twist waves are
+much faster than the bending dynamics that matter.
+
+``omega dt <= 1`` requires ``J_eff >= k_t dt^2 = 1.2006e-7``; rounded up to three
+significant figures, 1.21e-7, giving ``omega dt = 0.996``. It is 9300 times the link's polar
+inertia, which is the price of treating twist quasi-statically with an explicit-time
+articulation solver, and it is recorded rather than hidden: transient twist response is
+artificially slow, and ``scripts/validate_torsion.py`` sweeps it to show the static twist has
+stopped depending on it.
+"""
+
+_TWIST_EFFECTIVE_INERTIA = (
+    SEGMENT_MASS * ((OUTER_DIAMETER / 2.0) ** 2 + (INNER_DIAMETER / 2.0) ** 2) / 2.0
+    + TWIST_ARMATURE
+)
+"""Joint-space inertia a twist joint actually sees: the link's polar inertia plus the
+armature."""
+
+TWIST_DAMPING = 2.0 * 2.0 * math.sqrt(TWIST_STIFFNESS * _TWIST_EFFECTIVE_INERTIA)
+"""Damping at each twist joint, 2.4107e-4 N.m.s/rad.
+
+``2 zeta sqrt(k_t J_eff)`` at ``zeta = 2``, exactly as for bending. The slow root is
+``omega (zeta - sqrt(zeta^2 - 1)) = 133 rad/s``, a 7.5 ms time constant, inside the 8 ms
+control period: the twist distribution re-reaches equilibrium between actions, which is the
+quasi-static material frame of Bergou et al. reproduced at the control level.
+"""
+
 
 @dataclass(frozen=True)
 class CatheterSpec:
@@ -397,6 +619,9 @@ class CatheterSpec:
         segment_count: Number of rigid links.
         segment_length: Length of one link in metres.
         insertion_range: Travel of the proximal insertion joint in metres.
+        poisson_ratio: Effective Poisson ratio, which sets ``GJ / EI = 1 / (1 + nu)``.
+        torsional_compliance: ``True`` gives every node a twist joint (the current model);
+            ``False`` reproduces the Phase 1 chain, torsionally rigid, for ablations.
     """
 
     name: str
@@ -407,6 +632,8 @@ class CatheterSpec:
     segment_count: int
     segment_length: float
     insertion_range: float
+    poisson_ratio: float = POISSON_RATIO
+    torsional_compliance: bool = True
 
     def __post_init__(self) -> None:
         if self.inner_diameter >= self.outer_diameter:
@@ -418,6 +645,10 @@ class CatheterSpec:
             raise ValueError(f"{self.name}: a chain needs at least 2 links")
         if self.segment_length <= 0.0 or self.insertion_range <= 0.0:
             raise ValueError(f"{self.name}: lengths must be positive")
+        if not -1.0 < self.poisson_ratio <= 0.5:
+            raise ValueError(
+                f"{self.name}: a Poisson ratio must lie in (-1, 0.5], got {self.poisson_ratio}"
+            )
 
     @property
     def total_length(self) -> float:
@@ -468,6 +699,41 @@ class CatheterSpec:
         """Torsional spring constant at each bending joint, in N.m/rad."""
         return bending_stiffness(self.flexural_rigidity, self.segment_length)
 
+    @property
+    def polar_moment(self) -> float:
+        """Polar moment of area in metres to the fourth, ``2 I`` for an annulus."""
+        return polar_moment_of_area(self.outer_diameter, self.inner_diameter)
+
+    @property
+    def torsional_rigidity(self) -> float:
+        """``GJ`` in newton metres squared, from the isotropic relation."""
+        return torsional_rigidity(
+            self.youngs_modulus, self.poisson_ratio, self.outer_diameter, self.inner_diameter
+        )
+
+    @property
+    def twist_stiffness(self) -> float:
+        """Spring constant at each twist joint, ``GJ / L``, in N.m/rad."""
+        return twist_stiffness(self.torsional_rigidity, self.segment_length)
+
+    @property
+    def joints_per_node(self) -> int:
+        """Revolute joints per interior node: 3 with torsional compliance, 2 without."""
+        return 3 if self.torsional_compliance else 2
+
+    @property
+    def body_count(self) -> int:
+        """Bodies in the generated articulation, base and carrier included.
+
+        ``2 + N + (joints_per_node - 1)(N - 1)``: 120 with torsion, 81 without.
+        """
+        return 2 + self.segment_count + (self.joints_per_node - 1) * (self.segment_count - 1)
+
+    @property
+    def dof_count(self) -> int:
+        """Degrees of freedom: insertion, roll, and the node joints. 119 or 80."""
+        return 2 + self.joints_per_node * (self.segment_count - 1)
+
 
 CATHETER_SPEC = CatheterSpec(
     name="catheter_5f",
@@ -479,4 +745,16 @@ CATHETER_SPEC = CatheterSpec(
     segment_length=SEGMENT_LENGTH,
     insertion_range=INSERTION_RANGE,
 )
-"""The Phase 1 catheter: 5 French, 40 links of 8 mm, EI = 3.3616e-4 N.m^2."""
+"""The current catheter: 5 French, 40 links of 8 mm, EI = 3.3616e-4 N.m^2,
+GJ = 2.4011e-4 N.m^2, a bending pair and a twist joint at every node."""
+
+CATHETER_SPEC_RIGID = replace(CATHETER_SPEC, name="catheter_5f_rigid", torsional_compliance=False)
+"""The Phase 1 chain, torsionally rigid, kept buildable for ablations.
+
+Identical to :data:`CATHETER_SPEC` in every bending and mass property, so any difference
+measured between the two is attributable to the twist degree of freedom alone.
+"""
+
+CATHETER_SPECS = {spec.name: spec for spec in (CATHETER_SPEC, CATHETER_SPEC_RIGID)}
+"""Every buildable catheter, by name. Configurations refer to a variant by this string
+rather than by holding the dataclass, so they stay plain data."""
