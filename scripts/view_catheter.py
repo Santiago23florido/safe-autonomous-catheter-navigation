@@ -53,12 +53,21 @@ parser.add_argument(
     default=1.0e-3,
     help="Allowed error on the zero-pose tip position, in metres.",
 )
+parser.add_argument(
+    "--variant",
+    default="catheter_5f",
+    help="Catheter variant to inspect: catheter_5f (twist joints) or catheter_5f_rigid.",
+)
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 
-from catheter_nav_lab.paths import CATHETER_USD_PATH, describe_missing_artifacts
+from catheter_nav_lab.assets.catheter_spec import CATHETER_SPECS
+from catheter_nav_lab.paths import catheter_asset_paths, describe_missing_artifacts
 
-if not CATHETER_USD_PATH.is_file():
+if args_cli.variant not in CATHETER_SPECS:
+    print(f"unknown variant {args_cli.variant!r}; choose {sorted(CATHETER_SPECS)}", file=sys.stderr)
+    raise SystemExit(2)
+if not catheter_asset_paths(args_cli.variant)[1].is_file():
     print("\n" + describe_missing_artifacts() + "\n", file=sys.stderr)
     raise SystemExit(2)
 
@@ -76,7 +85,8 @@ from catheter_nav_lab.assets.catheter import (
     get_catheter_cfg,
     tip_position_w,
 )
-from catheter_nav_lab.assets.catheter_spec import CATHETER_SPEC, CONTROL_DECIMATION, PHYSICS_DT
+from catheter_nav_lab.assets.catheter_spec import CONTROL_DECIMATION, PHYSICS_DT
+from catheter_nav_lab.mechanics.torsion import TorsionCoupling
 
 
 def main() -> int:
@@ -85,7 +95,7 @@ def main() -> int:
     Returns:
         Process exit status: 0 on PASS, 1 on FAIL.
     """
-    spec = CATHETER_SPEC
+    spec = CATHETER_SPECS[args_cli.variant]
     sim = SimulationContext(SimulationCfg(dt=PHYSICS_DT, device=args_cli.device))
     sim.set_camera_view(eye=(0.20, -0.35, 0.10), target=(0.16, 0.0, 0.0))
 
@@ -93,9 +103,10 @@ def main() -> int:
         "/World/Light", sim_utils.DomeLightCfg(intensity=2500.0)
     )
 
-    cfg = get_catheter_cfg(prim_path="/World/Catheter")
+    cfg = get_catheter_cfg(prim_path="/World/Catheter", spec=spec)
     catheter = Articulation(cfg)
     sim.reset()
+    torsion = TorsionCoupling(catheter, spec)
 
     print("=" * 78)
     print("Catheter articulation")
@@ -103,8 +114,8 @@ def main() -> int:
 
     body_names = catheter.body_names
     joint_names = catheter.joint_names
-    expected_bodies = 2 * spec.segment_count + 1
-    expected_dofs = 2 * spec.segment_count
+    expected_bodies = spec.body_count
+    expected_dofs = spec.dof_count
 
     print(f"  bodies              : {catheter.num_bodies}  (expected {expected_bodies})")
     print(f"  degrees of freedom  : {catheter.num_joints}  (expected {expected_dofs})")
@@ -132,9 +143,39 @@ def main() -> int:
     print(f"  damping   (as set)  : {float(damping.min()):.6e} .. {float(damping.max()):.6e}")
     print(f"  armature  (as set)  : {float(armature.min()):.6e} .. {float(armature.max()):.6e}")
 
+    twist_ids, twist_names = (
+        catheter.find_joints("joint_twist_.*") if spec.torsional_compliance else ([], [])
+    )
+    twist_ok = True
+    if twist_ids:
+        t_stiffness = catheter.data.joint_stiffness[0, twist_ids]
+        t_damping = catheter.data.joint_damping[0, twist_ids]
+        t_armature = catheter.data.joint_armature[0, twist_ids]
+        print(f"  twist joints        : {len(twist_names)}")
+        print(
+            f"  twist stiffness     : {float(t_stiffness.min()):.6e} .. "
+            f"{float(t_stiffness.max()):.6e}  (expected {spec.twist_stiffness:.6e})"
+        )
+        print(
+            f"  twist damping       : {float(t_damping.min()):.6e} .. "
+            f"{float(t_damping.max()):.6e}"
+        )
+        print(
+            f"  twist armature      : {float(t_armature.min()):.6e} .. "
+            f"{float(t_armature.max()):.6e}"
+        )
+        twist_ok = bool(
+            torch.allclose(
+                t_stiffness, torch.full_like(t_stiffness, spec.twist_stiffness), rtol=1e-5
+            )
+        )
+    else:
+        print("  twist joints        : none (torsionally rigid variant)")
+
     # Settle with every joint at zero. The bending springs hold a zero target, so the shaft
     # should straighten and stay put.
     for _ in range(args_cli.steps):
+        torsion.apply()
         catheter.write_data_to_sim()
         sim.step()
         catheter.update(PHYSICS_DT)
@@ -182,6 +223,10 @@ def main() -> int:
         < args_cli.tip_tolerance,
         "the shaft settled straight": float(joint_pos.abs().max()) < 1.0e-3,
         "the shaft came to rest": float(joint_vel.abs().max()) < 1.0e-2,
+        "the twist stiffness arrived unchanged": twist_ok
+        and len(twist_ids) == (spec.segment_count - 1 if spec.torsional_compliance else 0),
+        "the shaft settled untwisted": float(torsion.diagnostics()["peak_node_twist"].max())
+        < 1.0e-3,
     }
 
     print()

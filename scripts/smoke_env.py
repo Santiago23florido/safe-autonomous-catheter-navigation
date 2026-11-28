@@ -50,6 +50,17 @@ parser.add_argument(
     default=1.0,
     help="Constant insertion action in [-1, 1]. 1.0 advances at the maximum rate.",
 )
+parser.add_argument(
+    "--roll",
+    type=float,
+    default=0.0,
+    help="Constant roll action in [-1, 1]. Non-zero exercises the shaft's torsion.",
+)
+parser.add_argument(
+    "--variant",
+    default="catheter_5f",
+    help="Catheter variant: catheter_5f (twist joints) or catheter_5f_rigid (Phase 1).",
+)
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 
@@ -59,6 +70,16 @@ if missing_artifacts():
     print("\n" + describe_missing_artifacts() + "\n", file=sys.stderr)
     raise SystemExit(2)
 
+from catheter_nav_lab.paths import catheter_asset_paths
+
+if not catheter_asset_paths(args_cli.variant)[1].is_file():
+    print(
+        f"\nThe {args_cli.variant} stage has not been built. Build it with:\n"
+        f"  python scripts/build_catheter.py --headless --variant {args_cli.variant}\n",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
 
@@ -66,7 +87,7 @@ import gymnasium as gym
 import torch
 
 import catheter_nav_lab.tasks  # noqa: F401  registers the task
-from catheter_nav_lab.assets.catheter_spec import CATHETER_SPEC
+from catheter_nav_lab.assets.catheter_spec import CATHETER_SPECS
 from catheter_nav_lab.safety.cost_spec import COST_SPEC
 from catheter_nav_lab.tasks.direct.catheter_nav import TASK_ID
 from catheter_nav_lab.tasks.direct.catheter_nav.catheter_nav_env_cfg import (
@@ -82,7 +103,9 @@ def main() -> int:
     Returns:
         Process exit status: 0 on PASS, 1 on FAIL.
     """
+    spec = CATHETER_SPECS[args_cli.variant]
     cfg = CatheterNavEnvCfg()
+    cfg.use_catheter_variant(spec.name)
     cfg.scene.num_envs = args_cli.num_envs
     cfg.sim.device = args_cli.device
 
@@ -100,8 +123,9 @@ def main() -> int:
     print(f"  decimation          : {cfg.decimation}  ({rate:.0f} Hz)")
     print(f"  episode length      : {cfg.episode_length_s:.1f} s "
           f"({env.max_episode_length} control steps)")
-    print(f"  bodies per catheter : {env._catheter.num_bodies}")
-    print(f"  degrees of freedom  : {env._catheter.num_joints}")
+    print(f"  catheter variant    : {spec.name}")
+    print(f"  bodies per catheter : {env._catheter.num_bodies}  (expected {spec.body_count})")
+    print(f"  degrees of freedom  : {env._catheter.num_joints}  (expected {spec.dof_count})")
     print(f"  action space        : {env.cfg.action_space}")
 
     print("\n" + "=" * 78)
@@ -133,7 +157,10 @@ def main() -> int:
 
     action = torch.zeros(env.num_envs, 2, device=env.device)
     action[:, 0] = args_cli.insertion
+    action[:, 1] = args_cli.roll
 
+    peak_twist = 0.0
+    peak_node_twist = 0.0
     peak_force = 0.0
     peak_cost = 0.0
     total_cost = torch.zeros(env.num_envs, device=env.device)
@@ -147,6 +174,10 @@ def main() -> int:
         peak_cost = max(peak_cost, float(cost.max()))
         peak_force = max(peak_force, float(extras["peak_wall_force"].max()))
         finite = finite and bool(torch.isfinite(cost).all()) and bool((cost >= 0.0).all())
+        torsion = extras["torsion"]
+        peak_twist = max(peak_twist, float(torsion["shaft_twist"].abs().max()))
+        peak_node_twist = max(peak_node_twist, float(torsion["peak_node_twist"].max()))
+        finite = finite and bool(torch.isfinite(torsion["shaft_twist"]).all())
     elapsed = time.perf_counter() - start
 
     print("\n" + "=" * 78)
@@ -165,6 +196,11 @@ def main() -> int:
     print(f"  mean episode cost   : {float(total_cost.mean()):.4f}  "
           f"(budget d = {COST_SPEC.cost_limit})")
     print(f"  terminated / truncated : {int(terminated.sum())} / {int(truncated.sum())}")
+    roll_rate = args_cli.roll * cfg.roll_rate_max
+    print(f"  roll action         : {args_cli.roll:+.2f} ({roll_rate:+.3f} rad/s)")
+    label = "windup" if spec.torsional_compliance else "Cardan error"
+    print(f"  peak shaft twist    : {peak_twist:.4f} rad  ({label}, sum of node twists)")
+    print(f"  peak node twist     : {peak_node_twist:.4f} rad")
 
     tip_reach = float(
         torch.linalg.norm(
@@ -181,12 +217,14 @@ def main() -> int:
         "the observation width matches the declared layout": (
             observation["policy"].shape[1] == OBSERVATION_DIM
         ),
-        "the articulation has the expected bodies": (
-            env._catheter.num_bodies == 2 * CATHETER_SPEC.segment_count + 1
+        "the articulation has the expected bodies": env._catheter.num_bodies == spec.body_count,
+        "the articulation has the expected degrees of freedom": (
+            env._catheter.num_joints == spec.dof_count
         ),
         "the contact sensor covers every shaft link": (
-            len(env._contact_sensor.body_names) == CATHETER_SPEC.segment_count
+            len(env._contact_sensor.body_names) == spec.segment_count
         ),
+        "the torsion diagnostics are present and finite": "torsion" in extras and finite,
         "the reward is identically zero (Phase 1 has no objective)": (
             float(reward.abs().max()) == 0.0
         ),
