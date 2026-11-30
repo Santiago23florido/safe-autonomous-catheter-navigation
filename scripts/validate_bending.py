@@ -84,6 +84,12 @@ group.add_argument(
         "solver iterations because armature is what the result actually depends on."
     ),
 )
+parser.add_argument(
+    "--output",
+    type=Path,
+    default=None,
+    help="Also write the measurements to this JSON file, stamped with the git commit.",
+)
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 
@@ -106,6 +112,7 @@ from catheter_nav_lab.assets.catheter import (
     get_catheter_cfg,
     tip_position_w,
 )
+from catheter_nav_lab.provenance import write_record
 from catheter_nav_lab.assets.catheter_spec import (
     ARMATURE,
     BENDING_STIFFNESS,
@@ -325,6 +332,22 @@ def main() -> int:
     )
 
     ok = all(verdicts.values())
+    if args_cli.output is not None:
+        record = {
+            "variant": spec.name,
+            "tip_force_N": force,
+            "predicted_deflection_m": predicted,
+            "predicted_if_load_at_tip_m": predicted_tip_load,
+            "settle_steps": args_cli.settle_steps,
+            "deflection_by_armature_m": {f"{key:.3e}": results[key] for key in sorted(results)},
+            "configured_armature": ARMATURE,
+            "configured_error": (configured - predicted) / predicted,
+            "armature_convergence_last_decade": converged,
+            "verdicts": verdicts,
+            "verdict": "PASS" if ok else "FAIL",
+        }
+        write_record(args_cli.output, "scripts/validate_bending.py", record)
+        print(f"\n  results written to  : {args_cli.output}")
     label = "PASS" if ok else "FAIL"
     print(f"\nVERDICT: {label}")
     return 0 if ok else 1

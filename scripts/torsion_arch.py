@@ -35,11 +35,8 @@ between models is read from the JSON files, not from the verdict.
 from __future__ import annotations
 
 import argparse
-import datetime as dt
-import json
 import math
 import os
-import subprocess
 import sys
 import time
 import traceback
@@ -112,30 +109,9 @@ from isaaclab.utils.math import quat_apply
 
 import catheter_nav_lab.tasks  # noqa: F401  registers the task
 from catheter_nav_lab.assets.catheter_spec import CATHETER_SPECS, INSERTION_SPEED_MAX
+from catheter_nav_lab.provenance import write_record
 from catheter_nav_lab.tasks.direct.catheter_nav import TASK_ID
 from catheter_nav_lab.tasks.direct.catheter_nav.catheter_nav_env_cfg import CatheterNavEnvCfg
-
-
-def git_commit() -> str:
-    """Return the commit the run is tied to, marked ``-dirty`` with uncommitted changes."""
-    try:
-        sha = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=_REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            cwd=_REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        return sha + ("-dirty" if dirty else "")
-    except (OSError, subprocess.CalledProcessError):  # pragma: no cover - no git
-        return "unknown"
 
 
 def main() -> int:
@@ -262,9 +238,6 @@ def main() -> int:
     consistency = float((lag - series["shaft_twist"]).abs().amax())
 
     record = {
-        "script": "scripts/torsion_arch.py",
-        "git_commit": git_commit(),
-        "utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
         "variant": spec.name,
         "twist_coupling": coupled,
@@ -346,9 +319,8 @@ def main() -> int:
         print(f"  [{'PASS' if passed else 'FAIL'}] {description}")
 
     output = args_cli.output or _REPO_ROOT / "results" / "torsion" / f"arch_{label}.json"
-    output.parent.mkdir(parents=True, exist_ok=True)
     record["checks"] = checks
-    output.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    write_record(output, "scripts/torsion_arch.py", record)
     print(f"\n  results written to  : {output}")
 
     ok = all(checks.values())

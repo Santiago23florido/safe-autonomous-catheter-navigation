@@ -58,6 +58,12 @@ parser.add_argument(
     default="catheter_5f",
     help="Catheter variant to inspect: catheter_5f (twist joints) or catheter_5f_rigid.",
 )
+parser.add_argument(
+    "--output",
+    type=Path,
+    default=None,
+    help="Also write the measurements to this JSON file, stamped with the git commit.",
+)
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 
@@ -87,6 +93,7 @@ from catheter_nav_lab.assets.catheter import (
 )
 from catheter_nav_lab.assets.catheter_spec import CONTROL_DECIMATION, PHYSICS_DT
 from catheter_nav_lab.mechanics.torsion import TorsionCoupling
+from catheter_nav_lab.provenance import write_record
 
 
 def main() -> int:
@@ -241,6 +248,38 @@ def main() -> int:
         )
 
     ok = all(checks.values())
+    if args_cli.output is not None:
+        record = {
+            "variant": spec.name,
+            "bodies": int(catheter.num_bodies),
+            "dof": int(catheter.num_joints),
+            "shaft_mass_kg": shaft_mass,
+            "bending_stiffness_range": [float(stiffness.min()), float(stiffness.max())],
+            "bending_damping_range": [float(damping.min()), float(damping.max())],
+            "bending_armature_range": [float(armature.min()), float(armature.max())],
+            "twist_joints": len(twist_ids),
+            "twist_stiffness_expected": spec.twist_stiffness if twist_ids else None,
+            "twist_stiffness_range": (
+                [float(t_stiffness.min()), float(t_stiffness.max())] if twist_ids else None
+            ),
+            "twist_damping_range": (
+                [float(t_damping.min()), float(t_damping.max())] if twist_ids else None
+            ),
+            "twist_armature_range": (
+                [float(t_armature.min()), float(t_armature.max())] if twist_ids else None
+            ),
+            "tip_frame_reach_m": frame_reach,
+            "tip_reach_m": reach,
+            "settled_max_bend_rad": float(joint_pos.abs().max()),
+            "settled_peak_node_twist_rad": float(torsion.diagnostics()["peak_node_twist"].max()),
+            "peak_vram_mib": (
+                torch.cuda.max_memory_allocated() / 2**20 if sim.device.startswith("cuda") else None
+            ),
+            "checks": checks,
+            "verdict": "PASS" if ok else "FAIL",
+        }
+        write_record(args_cli.output, "scripts/view_catheter.py", record)
+        print(f"\n  results written to  : {args_cli.output}")
     print(f"\nVERDICT: {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 

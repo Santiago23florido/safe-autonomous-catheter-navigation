@@ -36,10 +36,7 @@ Exits 0 on PASS and 1 on FAIL; the last line is ``VERDICT: PASS`` or ``VERDICT: 
 from __future__ import annotations
 
 import argparse
-import datetime as dt
-import json
 import os
-import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -120,6 +117,7 @@ from catheter_nav_lab.assets.catheter_spec import (
     TWIST_ARMATURE,
     tip_twist,
 )
+from catheter_nav_lab.provenance import write_record
 from catheter_nav_lab.mechanics.torsion import (
     TorsionCoupling,
     node_quaternion,
@@ -131,28 +129,6 @@ from catheter_nav_lab.mechanics.torsion import (
 LATERAL_SPACING = 0.05
 """Distance between the side-by-side cantilevers, in metres. Twist moves nothing sideways,
 so this only has to keep the shafts from touching."""
-
-
-def git_commit() -> str:
-    """Return the commit the run is tied to, marked ``-dirty`` with uncommitted changes."""
-    try:
-        sha = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=_REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            cwd=_REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        return sha + ("-dirty" if dirty else "")
-    except (OSError, subprocess.CalledProcessError):  # pragma: no cover - no git
-        return "unknown"
 
 
 def quat_conjugate(quaternion: torch.Tensor) -> torch.Tensor:
@@ -375,9 +351,6 @@ def main() -> int:
 
     ok = all(verdicts.values())
     record = {
-        "script": "scripts/validate_torsion.py",
-        "git_commit": git_commit(),
-        "utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "device": args_cli.device,
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
         "physics_dt_s": PHYSICS_DT,
@@ -390,8 +363,7 @@ def main() -> int:
         "verdicts": verdicts,
         "verdict": "PASS" if ok else "FAIL",
     }
-    args_cli.output.parent.mkdir(parents=True, exist_ok=True)
-    args_cli.output.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    write_record(args_cli.output, "scripts/validate_torsion.py", record)
     print(f"\n  results written to  : {args_cli.output}")
 
     print(f"\nVERDICT: {'PASS' if ok else 'FAIL'}")

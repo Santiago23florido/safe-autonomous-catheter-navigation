@@ -61,6 +61,12 @@ parser.add_argument(
     default="catheter_5f",
     help="Catheter variant: catheter_5f (twist joints) or catheter_5f_rigid (Phase 1).",
 )
+parser.add_argument(
+    "--output",
+    type=Path,
+    default=None,
+    help="Also write the measurements to this JSON file, stamped with the git commit.",
+)
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 
@@ -88,6 +94,7 @@ import torch
 
 import catheter_nav_lab.tasks  # noqa: F401  registers the task
 from catheter_nav_lab.assets.catheter_spec import CATHETER_SPECS
+from catheter_nav_lab.provenance import write_record
 from catheter_nav_lab.safety.cost_spec import COST_SPEC
 from catheter_nav_lab.tasks.direct.catheter_nav import TASK_ID
 from catheter_nav_lab.tasks.direct.catheter_nav.catheter_nav_env_cfg import (
@@ -243,6 +250,35 @@ def main() -> int:
     env.close()
 
     ok = all(checks.values())
+    if args_cli.output is not None:
+        record = {
+            "variant": spec.name,
+            "num_envs": env.num_envs,
+            "bodies": int(env._catheter.num_bodies),
+            "dof": int(env._catheter.num_joints),
+            "control_steps": args_cli.steps,
+            "insertion_action": args_cli.insertion,
+            "roll_action": args_cli.roll,
+            "wall_clock_s": elapsed,
+            "control_steps_per_s": args_cli.steps / elapsed,
+            "env_steps_per_s": args_cli.steps * env.num_envs / elapsed,
+            "peak_wall_force_N": peak_force,
+            "peak_step_cost": peak_cost,
+            "mean_episode_cost": float(total_cost.mean()),
+            "cost_limit": COST_SPEC.cost_limit,
+            "peak_shaft_twist_rad": peak_twist,
+            "peak_node_twist_rad": peak_node_twist,
+            "furthest_tip_reach_m": tip_reach,
+            "peak_vram_mib": (
+                torch.cuda.max_memory_allocated() / 2**20
+                if str(env.device).startswith("cuda")
+                else None
+            ),
+            "checks": checks,
+            "verdict": "PASS" if ok else "FAIL",
+        }
+        write_record(args_cli.output, "scripts/smoke_env.py", record)
+        print(f"\n  results written to  : {args_cli.output}")
     label = "PASS" if ok else "FAIL"
     print(f"\nVERDICT: {label}")
     return 0 if ok else 1
