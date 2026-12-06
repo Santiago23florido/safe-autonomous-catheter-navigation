@@ -216,6 +216,12 @@ def main() -> int:
         ).max()
     )
     print(f"  furthest tip reach  : {tip_reach:.4f} m")
+    insertion = env._catheter.data.joint_pos[:, env._insertion_id]
+    insertion_range = (float(insertion.min()), float(insertion.max()))
+    print(f"  insertion reached   : {insertion_range[0]:.4f} .. {insertion_range[1]:.4f} m")
+    num_envs = env.num_envs
+    bodies = int(env._catheter.num_bodies)
+    dof = int(env._catheter.num_joints)
 
     if str(env.device).startswith("cuda"):
         print(f"  peak VRAM (torch)   : {torch.cuda.max_memory_allocated() / 2**20:.1f} MiB")
@@ -247,21 +253,24 @@ def main() -> int:
         label = "PASS" if passed else "FAIL"
         print(f"  [{label}] {description}")
 
+    # Everything the record needs from the environment was read above: close() tears the
+    # scene down, and env.num_envs reads through it.
     env.close()
 
     ok = all(checks.values())
     if args_cli.output is not None:
         record = {
             "variant": spec.name,
-            "num_envs": env.num_envs,
-            "bodies": int(env._catheter.num_bodies),
-            "dof": int(env._catheter.num_joints),
+            "num_envs": num_envs,
+            "bodies": bodies,
+            "dof": dof,
             "control_steps": args_cli.steps,
             "insertion_action": args_cli.insertion,
             "roll_action": args_cli.roll,
+            "insertion_reached_m": list(insertion_range),
             "wall_clock_s": elapsed,
             "control_steps_per_s": args_cli.steps / elapsed,
-            "env_steps_per_s": args_cli.steps * env.num_envs / elapsed,
+            "env_steps_per_s": args_cli.steps * num_envs / elapsed,
             "peak_wall_force_N": peak_force,
             "peak_step_cost": peak_cost,
             "mean_episode_cost": float(total_cost.mean()),
@@ -270,9 +279,7 @@ def main() -> int:
             "peak_node_twist_rad": peak_node_twist,
             "furthest_tip_reach_m": tip_reach,
             "peak_vram_mib": (
-                torch.cuda.max_memory_allocated() / 2**20
-                if str(env.device).startswith("cuda")
-                else None
+                torch.cuda.max_memory_allocated() / 2**20 if torch.cuda.is_available() else None
             ),
             "checks": checks,
             "verdict": "PASS" if ok else "FAIL",

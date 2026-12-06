@@ -126,9 +126,12 @@ from catheter_nav_lab.mechanics.torsion import (
     swing_twist_angle,
 )
 
-LATERAL_SPACING = 0.05
+LATERAL_SPACING = 2.5 * CATHETER_SPEC.total_length
 """Distance between the side-by-side cantilevers, in metres. Twist moves nothing sideways,
-so this only has to keep the shafts from touching."""
+but the zero-armature cantilever is in the sweep to show that it diverges, and a diverged
+chain sweeps a sphere of its own length around its base. Two such spheres must not overlap,
+so the spacing exceeds twice the shaft length; at 0.05 m the diverged chain struck its
+neighbours and bent them by up to 0.02 rad."""
 
 
 def quat_conjugate(quaternion: torch.Tensor) -> torch.Tensor:
@@ -267,6 +270,12 @@ def experiment_static(sim: SimulationContext, catheters: dict[float, Articulatio
     for key in sorted(rows):
         row = rows[key]
         row["error_vs_prediction"] = (row["twist_joint_sum_rad"] - predicted) / predicted
+        # Ten times the prediction is not a static answer with an error, it is a blow-up.
+        row["diverged"] = not abs(row["twist_joint_sum_rad"]) < 10.0 * predicted
+        if row["diverged"]:
+            blown_up = row["twist_joint_sum_rad"]
+            print(f"  {key:>10.2e}  {'diverged':>12}  (sum of node twists {blown_up:.3e} rad)")
+            continue
         print(
             f"  {key:>10.2e}  {row['twist_joint_sum_rad']:>12.6f}  "
             f"{row['twist_from_body_poses_rad']:>12.6f}  {row['error_vs_prediction']:>+8.2%}  "
