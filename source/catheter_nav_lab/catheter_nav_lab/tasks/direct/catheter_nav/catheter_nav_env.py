@@ -25,8 +25,9 @@ from isaaclab.sensors import ContactSensor
 from isaaclab.utils.math import quat_apply_inverse
 
 from catheter_nav_lab.assets.catheter import TIP_BODY_NAME, tip_position_w
-from catheter_nav_lab.assets.catheter_spec import INSERTION_RANGE
+from catheter_nav_lab.assets.catheter_spec import CATHETER_SPECS, INSERTION_RANGE
 from catheter_nav_lab.geometry.centerline import build_centerline
+from catheter_nav_lab.mechanics.torsion import TorsionCoupling
 from catheter_nav_lab.navigation.progress import (
     CenterlineTensors,
     lookahead_tangents,
@@ -63,6 +64,14 @@ class CatheterNavEnv(DirectRLEnv):
 
         self._centerline = CenterlineTensors(build_centerline(), device=self.device)
         self._goal = self._centerline.goal
+
+        # Raises if the stage on disk predates the twist joints, rather than silently
+        # running a torsionally rigid shaft under a compliant configuration.
+        self._torsion = TorsionCoupling(
+            self._catheter,
+            CATHETER_SPECS[self.cfg.catheter_variant],
+            enabled=self.cfg.twist_coupling,
+        )
 
         # Allocated here, not on the first step: DirectRLEnv.reset calls _get_observations
         # before any action has been supplied, so an attribute created in
@@ -141,14 +150,19 @@ class CatheterNavEnv(DirectRLEnv):
         )
 
     def _apply_action(self) -> None:
-        """Write the velocity targets to the two actuated joints.
+        """Write the velocity targets, and re-aim the twist springs for the current bend.
 
         Velocity rather than position control, because that is what a catheter driver does:
         it advances at a commanded rate, not to a commanded depth.
+
+        ``DirectRLEnv`` calls this once per **physics** substep, which is exactly the rate
+        the twist coupling needs: its targets are a function of the current bending angles,
+        so they must be refreshed whenever those change, not once per control step.
         """
         self._catheter.set_joint_velocity_target(
             self._velocity_target, joint_ids=[self._insertion_id, self._roll_id]
         )
+        self._torsion.apply()
 
     # ----------------------------------------------------------------------------------
     # Observation
@@ -283,6 +297,10 @@ class CatheterNavEnv(DirectRLEnv):
         }
         self.extras["peak_wall_force"] = breakdown["peak_force"]
         self.extras["episode_cost"] = self._episode_cost.clone()
+
+        # Diagnostic only: neither reward nor cost. Written here for the same pre-reset
+        # reason as the cost, so a run that ends in a whip reports the windup that caused it.
+        self.extras["torsion"] = self._torsion.diagnostics()
 
         return torch.zeros(self.num_envs, device=self.device)
 

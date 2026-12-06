@@ -19,9 +19,15 @@ from .catheter_spec import (
     BENDING_DAMPING,
     BENDING_STIFFNESS,
     CATHETER_SPEC,
+    CATHETER_SPEC_RIGID,
+    CATHETER_SPECS,
+    TWIST_ARMATURE,
+    TWIST_DAMPING,
+    TWIST_STIFFNESS,
     CatheterSpec,
     bending_stiffness,
     tip_deflection,
+    tip_twist,
 )
 from .catheter_urdf import build_catheter_urdf, write_catheter_urdf
 from .catheter_usd import convert_catheter_urdf
@@ -49,6 +55,8 @@ __all__ = [
     "BENDING_STIFFNESS",
     "CATHETER_CFG",
     "CATHETER_SPEC",
+    "CATHETER_SPECS",
+    "CATHETER_SPEC_RIGID",
     "CONTACT_SENSOR_CFG",
     "PHANTOM_CFG",
     "PHANTOM_CONTACT_OFFSET",
@@ -65,7 +73,11 @@ __all__ = [
     "get_contact_sensor_cfg",
     "get_phantom_cfg",
     "TIP_BODY_NAME",
+    "TWIST_ARMATURE",
+    "TWIST_DAMPING",
+    "TWIST_STIFFNESS",
     "tip_deflection",
+    "tip_twist",
     "write_catheter_urdf",
 ]
 

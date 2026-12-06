@@ -84,12 +84,23 @@ group.add_argument(
         "solver iterations because armature is what the result actually depends on."
     ),
 )
+parser.add_argument(
+    "--variant",
+    default="catheter_5f",
+    help="Catheter to measure: catheter_5f (twist joints) or catheter_5f_rigid.",
+)
+parser.add_argument(
+    "--output",
+    type=Path,
+    default=None,
+    help="Also write the measurements to this JSON file, stamped with the git commit.",
+)
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 
-from catheter_nav_lab.paths import CATHETER_USD_PATH, describe_missing_artifacts
+from catheter_nav_lab.paths import catheter_asset_paths, describe_missing_artifacts
 
-if not CATHETER_USD_PATH.is_file():
+if not catheter_asset_paths(args_cli.variant)[1].is_file():
     print("\n" + describe_missing_artifacts() + "\n", file=sys.stderr)
     raise SystemExit(2)
 
@@ -106,12 +117,16 @@ from catheter_nav_lab.assets.catheter import (
     get_catheter_cfg,
     tip_position_w,
 )
+from catheter_nav_lab.provenance import write_record
 from catheter_nav_lab.assets.catheter_spec import (
     ARMATURE,
     BENDING_STIFFNESS,
-    CATHETER_SPEC,
+    CATHETER_SPECS,
     PHYSICS_DT,
 )
+
+SPEC = CATHETER_SPECS[args_cli.variant]
+"""The catheter under test. Both variants share the bending geometry and stiffness."""
 
 
 def predict_discrete_deflection(load_at: float, measure_at: float) -> float:
@@ -134,7 +149,7 @@ def predict_discrete_deflection(load_at: float, measure_at: float) -> float:
     Returns:
         Deflection per newton of applied force, in metres per newton.
     """
-    spec = CATHETER_SPEC
+    spec = SPEC
     total = 0.0
     for index in range(spec.segment_count - 1):
         node = (index + 1) * spec.segment_length
@@ -177,6 +192,7 @@ def build_sweep(sweep: list[float]) -> dict[float, Articulation]:
         cfg = get_catheter_cfg(
             prim_path=f"/World/Catheter_{index}",
             spawn_position=(0.0, index * LATERAL_SPACING, 0.0),
+            spec=SPEC,
         )
         cfg.actuators["bending"].armature = armature
         catheters[armature] = Articulation(cfg)
@@ -239,7 +255,7 @@ def main() -> int:
     Returns:
         Process exit status: 0 on PASS, 1 on FAIL.
     """
-    spec = CATHETER_SPEC
+    spec = SPEC
     force = args_cli.tip_force
     load_at = spec.total_length - spec.segment_length / 2.0  # link_39 centre of mass
     predicted = force * predict_discrete_deflection(load_at, spec.total_length)
@@ -325,6 +341,22 @@ def main() -> int:
     )
 
     ok = all(verdicts.values())
+    if args_cli.output is not None:
+        record = {
+            "variant": spec.name,
+            "tip_force_N": force,
+            "predicted_deflection_m": predicted,
+            "predicted_if_load_at_tip_m": predicted_tip_load,
+            "settle_steps": args_cli.settle_steps,
+            "deflection_by_armature_m": {f"{key:.3e}": results[key] for key in sorted(results)},
+            "configured_armature": ARMATURE,
+            "configured_error": (configured - predicted) / predicted,
+            "armature_convergence_last_decade": converged,
+            "verdicts": verdicts,
+            "verdict": "PASS" if ok else "FAIL",
+        }
+        write_record(args_cli.output, "scripts/validate_bending.py", record)
+        print(f"\n  results written to  : {args_cli.output}")
     label = "PASS" if ok else "FAIL"
     print(f"\nVERDICT: {label}")
     return 0 if ok else 1

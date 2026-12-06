@@ -16,17 +16,26 @@ Topology, for ``N`` links::
              |- joint_bend_00_y  revolute about +Y at the distal end of link_00
                 aux_00
                  |- joint_bend_00_z  revolute about +Z, coincident with the previous
-                    link_01
-                    ...
-                    link_39    the tip
+                    aux_00_t
+                     |- joint_twist_00  revolute about +X, the child link's own axis
+                        link_01
+                        ...
+                        link_39    the tip
 
-Each interior node is a **universal joint**: two coincident orthogonal revolute joints with
-a near-massless auxiliary body between them, because URDF has no universal joint primitive.
-That gives isotropic bending in three dimensions. A single-axis chain with alternating
-pitch and yaw axes would halve the body count, but it bends anisotropically at the
-one-segment wavelength, and the arch turns in a plane that is not aligned with either axis.
+Each interior node is a **spherical joint built from three coincident revolutes** — pitch,
+yaw, then twist — with near-massless auxiliary bodies between them, because URDF has no
+universal or spherical joint primitive. The pitch/yaw pair gives isotropic bending in three
+dimensions; a single-axis chain with alternating axes would halve the body count, but it
+bends anisotropically at the one-segment wavelength, and the arch turns in a plane that is
+not aligned with either axis.
 
-Bodies: ``2N + 1`` = 81. Joints: ``2N`` = 80. Actuated: 2.
+The twist joint comes **last** so that its axis is the child link's own centreline: its
+coordinate is then the rotation of the child's material frame about its tangent, which is
+what the discrete-elastic-rod twist measures once the Cardan offset of the bending pair is
+removed (:mod:`catheter_nav_lab.mechanics.torsion`).
+
+Bodies: ``3N`` = 120 (``2N + 1`` = 81 without torsion). Joints: ``3N - 1`` = 119 (``2N`` =
+80). Actuated: 2.
 """
 
 from __future__ import annotations
@@ -50,9 +59,12 @@ __all__ = [
     "BEND_LIMIT",
     "CARRIER_MASS",
     "TIP_LINK_NAME",
+    "TWIST_LIMIT",
+    "bend_joint_names",
     "body_names",
     "build_catheter_urdf",
     "joint_names",
+    "twist_joint_names",
     "write_catheter_urdf",
 ]
 
@@ -66,18 +78,31 @@ because an unbounded revolute joint lets the chain fold through itself, and self
 is disabled.
 """
 
+TWIST_LIMIT = math.pi / 2.0
+"""Angular limit of each twist joint in radians, plus or minus a quarter turn.
+
+A stop that should never bind. A quarter turn over one 8 mm segment is a surface shear
+strain of ``r theta / L = 0.16``, more than an order of magnitude past the yield strain of a
+stainless braid wire (under 1 %), so no physically valid state comes near it: the windup the
+wall friction can actually build is of order 1e-2 rad per node (see
+``docs/torsion_model.md``). It exists because the twist coordinate also absorbs the Cardan
+offset of the bending pair, ``tau(a, b)``, which reaches 0.64 rad when both bending joints
+sit at their 60 degree limits, and because a numerically diverging chain should hit a stop
+rather than spin.
+"""
+
 AUX_MASS_FRACTION = 0.02
 """Share of a segment's mass carried by each auxiliary body.
 
-PhysX rejects a zero-mass dynamic body, so the auxiliary bodies that host the second axis
-of each universal joint cannot be truly massless. 2 % is small enough not to perturb the
+PhysX rejects a zero-mass dynamic body, so the auxiliary bodies that host the second and
+third axes of each node cannot be truly massless. 2 % is small enough not to perturb the
 bending dynamics and large enough to be numerically well behaved.
 
-The mass is **taken out of the links, not added on top**: each link carries
-``m_seg (1 - (N-1) f / N)``, so the total over links and auxiliaries is exactly ``N m_seg``.
-Mass conservation is asserted in ``tests/test_catheter_urdf.py``, because a generator that
-quietly inflates the catheter's mass would change its dynamics in a way nothing else would
-reveal.
+The mass is **taken out of the links, not added on top**: with ``A`` auxiliary bodies per
+node (2 with torsion, 1 without) each link carries ``m_seg (1 - A (N-1) f / N)``, so the
+total over links and auxiliaries is exactly ``N m_seg``. Mass conservation is asserted in
+``tests/test_catheter_urdf.py``, because a generator that quietly inflates the catheter's
+mass would change its dynamics in a way nothing else would reveal.
 """
 
 CARRIER_MASS = 1.0e-4
@@ -111,7 +136,41 @@ def body_names(spec: CatheterSpec = CATHETER_SPEC) -> list[str]:
         names.append(f"link_{index:02d}")
         if index < spec.segment_count - 1:
             names.append(f"aux_{index:02d}")
+            if spec.torsional_compliance:
+                names.append(f"aux_{index:02d}_t")
     return names
+
+
+def bend_joint_names(spec: CatheterSpec = CATHETER_SPEC) -> tuple[list[str], list[str]]:
+    """Return the pitch and yaw joint names, node by node.
+
+    Args:
+        spec: Catheter description.
+
+    Returns:
+        A ``(pitch, yaw)`` pair of lists, both ordered from the proximal node to the distal
+        one, so that ``pitch[i]``, ``yaw[i]`` and ``twist_joint_names(spec)[i]`` are the
+        three joints of node ``i``.
+    """
+    nodes = range(spec.segment_count - 1)
+    return (
+        [f"joint_bend_{index:02d}_y" for index in nodes],
+        [f"joint_bend_{index:02d}_z" for index in nodes],
+    )
+
+
+def twist_joint_names(spec: CatheterSpec = CATHETER_SPEC) -> list[str]:
+    """Return the twist joint names, node by node, or an empty list without torsion.
+
+    Args:
+        spec: Catheter description.
+
+    Returns:
+        The twist joint names ordered from the proximal node to the distal one.
+    """
+    if not spec.torsional_compliance:
+        return []
+    return [f"joint_twist_{index:02d}" for index in range(spec.segment_count - 1)]
 
 
 def joint_names(spec: CatheterSpec = CATHETER_SPEC) -> list[str]:
@@ -124,9 +183,13 @@ def joint_names(spec: CatheterSpec = CATHETER_SPEC) -> list[str]:
         The joint names, starting with the two actuated ones.
     """
     names = ["joint_insertion", "joint_roll"]
+    pitch, yaw = bend_joint_names(spec)
+    twist = twist_joint_names(spec)
     for index in range(spec.segment_count - 1):
-        names.append(f"joint_bend_{index:02d}_y")
-        names.append(f"joint_bend_{index:02d}_z")
+        names.append(pitch[index])
+        names.append(yaw[index])
+        if twist:
+            names.append(twist[index])
     return names
 
 
@@ -287,15 +350,19 @@ def build_catheter_urdf(spec: CatheterSpec = CATHETER_SPEC) -> str:
     Returns:
         The URDF document.
     """
-    aux_count = spec.segment_count - 1
+    node_count = spec.segment_count - 1
+    aux_per_node = spec.joints_per_node - 1
     aux_mass = AUX_MASS_FRACTION * spec.segment_mass
     # Take the auxiliary mass out of the links so the total is exactly N * m_seg.
-    link_mass = spec.segment_mass * (1.0 - aux_count * AUX_MASS_FRACTION / spec.segment_count)
+    link_mass = spec.segment_mass * (
+        1.0 - aux_per_node * node_count * AUX_MASS_FRACTION / spec.segment_count
+    )
 
     # The spring torque at the joint limit sets the effort a passive bending joint must be
     # allowed to exert; clipping it would make the shaft go limp exactly where it is most
-    # bent. Doubled for margin.
+    # bent. Doubled for margin. The same rule for the twist springs.
     bend_effort = 2.0 * spec.bending_stiffness * BEND_LIMIT
+    twist_effort = 2.0 * spec.twist_stiffness * TWIST_LIMIT
 
     robot = ET.Element("robot", name=spec.name)
 
@@ -308,9 +375,12 @@ def build_catheter_urdf(spec: CatheterSpec = CATHETER_SPEC) -> str:
     for index in range(spec.segment_count):
         link = ET.SubElement(robot, "link", name=f"link_{index:02d}")
         _add_shaft_link(link, spec, link_mass)
-        if index < aux_count:
+        if index < node_count:
             aux = ET.SubElement(robot, "link", name=f"aux_{index:02d}")
             _add_aux_link(aux, spec, aux_mass)
+            if spec.torsional_compliance:
+                aux_t = ET.SubElement(robot, "link", name=f"aux_{index:02d}_t")
+                _add_aux_link(aux_t, spec, aux_mass)
 
     _add_joint(
         robot,
@@ -337,10 +407,11 @@ def build_catheter_urdf(spec: CatheterSpec = CATHETER_SPEC) -> str:
         velocity=ROLL_RATE_MAX,
     )
 
-    for index in range(aux_count):
-        # The pitch joint sits at the distal end of the parent link; the yaw joint is
-        # coincident with it, which is what makes the pair a universal joint rather than
-        # two separated hinges.
+    for index in range(node_count):
+        # The pitch joint sits at the distal end of the parent link; the yaw and twist
+        # joints are coincident with it, which is what makes the three a spherical joint
+        # rather than separated hinges.
+        yaw_child = f"aux_{index:02d}_t" if spec.torsional_compliance else f"link_{index + 1:02d}"
         _add_joint(
             robot,
             name=f"joint_bend_{index:02d}_y",
@@ -359,22 +430,44 @@ def build_catheter_urdf(spec: CatheterSpec = CATHETER_SPEC) -> str:
             name=f"joint_bend_{index:02d}_z",
             joint_type="revolute",
             parent=f"aux_{index:02d}",
-            child=f"link_{index + 1:02d}",
+            child=yaw_child,
             axis=(0.0, 0.0, 1.0),
             lower=-BEND_LIMIT,
             upper=BEND_LIMIT,
             effort=bend_effort,
             velocity=100.0,
         )
+        if spec.torsional_compliance:
+            # About +X of the post-bend frame, which is the child link's own axis: this
+            # coordinate spins the child's material frame about its tangent.
+            _add_joint(
+                robot,
+                name=f"joint_twist_{index:02d}",
+                joint_type="revolute",
+                parent=f"aux_{index:02d}_t",
+                child=f"link_{index + 1:02d}",
+                axis=(1.0, 0.0, 0.0),
+                lower=-TWIST_LIMIT,
+                upper=TWIST_LIMIT,
+                effort=twist_effort,
+                velocity=100.0,
+            )
 
+    torsion = (
+        f"GJ = {spec.torsional_rigidity:.6e} N.m^2, twist joint at every node"
+        if spec.torsional_compliance
+        else "torsionally rigid (no twist joints)"
+    )
     ET.indent(robot, space="  ")
     header = (
         "<?xml version='1.0' encoding='utf-8'?>\n"
-        f"<!-- Generated by catheter_nav_lab.assets.catheter_urdf from CATHETER_SPEC.\n"
+        f"<!-- Generated by catheter_nav_lab.assets.catheter_urdf from CatheterSpec "
+        f"'{spec.name}'.\n"
         f"     Do not edit: rebuild with scripts/build_catheter.py.\n"
         f"     {spec.segment_count} links of {spec.segment_length} m, "
         f"EI = {spec.flexural_rigidity:.6e} N.m^2,\n"
-        f"     contact offset {CONTACT_OFFSET} m. Bending joints are passive springs. -->\n"
+        f"     {torsion},\n"
+        f"     contact offset {CONTACT_OFFSET} m. Node joints are passive springs. -->\n"
     )
     return header + ET.tostring(robot, encoding="unicode") + "\n"
 

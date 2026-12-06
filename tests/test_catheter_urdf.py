@@ -24,6 +24,7 @@ EXTENSION_ROOT = ROOT / "source" / "catheter_nav_lab"
 if str(EXTENSION_ROOT) not in sys.path:
     sys.path.insert(0, str(EXTENSION_ROOT))
 
+from catheter_nav_lab.assets import catheter_spec as cs  # noqa: E402
 from catheter_nav_lab.assets import catheter_urdf as cu  # noqa: E402
 from catheter_nav_lab.assets.catheter_spec import CATHETER_SPEC  # noqa: E402
 
@@ -86,9 +87,30 @@ def test_no_external_asset_is_referenced(document: str) -> None:
 
 
 def test_body_and_joint_counts(links: dict, joints: dict) -> None:
-    """``2N + 1`` bodies and ``2N`` joints, from the universal-joint topology."""
-    assert len(links) == 2 * SPEC.segment_count + 1 == 81
-    assert len(joints) == 2 * SPEC.segment_count == 80
+    """``3N`` bodies and ``3N - 1`` joints: pitch, yaw and twist at every node."""
+    assert len(links) == 3 * SPEC.segment_count == SPEC.body_count == 120
+    assert len(joints) == 3 * SPEC.segment_count - 1 == SPEC.dof_count == 119
+
+
+def test_the_rigid_variant_is_the_phase_1_chain() -> None:
+    """``2N + 1`` bodies and ``2N`` joints, no twist joint, no twist auxiliary body.
+
+    The ablation is only meaningful if the rigid variant is exactly what Phase 1 measured.
+    """
+    rigid = cs.CATHETER_SPEC_RIGID
+    root = ET.fromstring(cu.build_catheter_urdf(rigid).split("-->", 1)[1])
+    link_names = {link.get("name") for link in root.findall("link")}
+    joint_names = {joint.get("name") for joint in root.findall("joint")}
+    assert len(link_names) == 2 * rigid.segment_count + 1 == 81
+    assert len(joint_names) == 2 * rigid.segment_count == 80
+    assert not any(name.startswith("joint_twist_") for name in joint_names)
+    assert not any(name.endswith("_t") for name in link_names)
+    assert link_names == set(cu.body_names(rigid))
+    assert joint_names == set(cu.joint_names(rigid))
+    assert cu.twist_joint_names(rigid) == []
+    # The yaw joint feeds the next link directly, as in Phase 1.
+    yaw = {j.get("name"): j for j in root.findall("joint")}["joint_bend_00_z"]
+    assert yaw.find("child").get("link") == "link_01"
 
 
 def test_names_match_the_declared_order(links: dict, joints: dict) -> None:
@@ -167,8 +189,8 @@ def test_the_insertion_joint_covers_the_centerline(joints: dict) -> None:
 def test_bending_axes_alternate_and_are_orthogonal_to_the_shaft(joints: dict) -> None:
     """Pitch about +Y then yaw about +Z, both perpendicular to the +X shaft axis.
 
-    An axis with any X component would twist the shaft instead of bending it, and the twist
-    would be indistinguishable from roll.
+    An axis with any X component would twist the shaft instead of bending it; twisting is
+    the job of the third joint at each node, and only of that one.
     """
     shaft = (1.0, 0.0, 0.0)
     for index in range(SPEC.segment_count - 1):
@@ -184,17 +206,78 @@ def test_bending_axes_alternate_and_are_orthogonal_to_the_shaft(joints: dict) ->
         assert sum(a * b for a, b in zip(pitch, yaw, strict=True)) == 0.0
 
 
-def test_the_two_halves_of_a_universal_joint_are_coincident(joints: dict) -> None:
-    """The yaw joint sits at the origin of its parent auxiliary body.
+def test_the_three_joints_of_a_node_are_coincident(joints: dict) -> None:
+    """The yaw and twist joints sit at the origins of their parent auxiliary bodies.
 
-    That coincidence is what makes the pair a universal joint. Separating them would insert
+    That coincidence is what makes the three a spherical joint. Separating them would insert
     a phantom link length into the chain and make the catheter longer than 0.320 m.
     """
     for index in range(SPEC.segment_count - 1):
         pitch_origin = joints[f"joint_bend_{index:02d}_y"].find("origin").get("xyz").split()
         yaw_origin = joints[f"joint_bend_{index:02d}_z"].find("origin").get("xyz").split()
+        twist_origin = joints[f"joint_twist_{index:02d}"].find("origin").get("xyz").split()
         assert [float(v) for v in pitch_origin] == [SPEC.segment_length, 0.0, 0.0]
         assert [float(v) for v in yaw_origin] == [0.0, 0.0, 0.0]
+        assert [float(v) for v in twist_origin] == [0.0, 0.0, 0.0]
+
+
+def test_each_node_is_pitch_then_yaw_then_twist(joints: dict) -> None:
+    """The chain order is link -> pitch -> aux -> yaw -> aux_t -> twist -> next link.
+
+    The order is load-bearing: ``mechanics.torsion`` decomposes ``Ry(a) Rz(b) Rx(t)``, and a
+    generator that wired the joints in another order would make every twist target wrong
+    while the articulation still imported and still looked like a catheter.
+    """
+    for index in range(SPEC.segment_count - 1):
+        pitch = joints[f"joint_bend_{index:02d}_y"]
+        yaw = joints[f"joint_bend_{index:02d}_z"]
+        twist = joints[f"joint_twist_{index:02d}"]
+        assert pitch.find("parent").get("link") == f"link_{index:02d}"
+        assert pitch.find("child").get("link") == f"aux_{index:02d}"
+        assert yaw.find("parent").get("link") == f"aux_{index:02d}"
+        assert yaw.find("child").get("link") == f"aux_{index:02d}_t"
+        assert twist.find("parent").get("link") == f"aux_{index:02d}_t"
+        assert twist.find("child").get("link") == f"link_{index + 1:02d}"
+
+
+def test_twist_axes_are_along_the_shaft(joints: dict) -> None:
+    """Every twist joint turns about +X of the bent frame: the child link's own axis."""
+    for index in range(SPEC.segment_count - 1):
+        joint = joints[f"joint_twist_{index:02d}"]
+        assert joint.get("type") == "revolute"
+        axis = tuple(float(value) for value in joint.find("axis").get("xyz").split())
+        assert axis == (1.0, 0.0, 0.0)
+
+
+def test_twist_limits_and_efforts(joints: dict) -> None:
+    """A quarter-turn stop that never binds, and an effort that never clips the spring.
+
+    The limit must clear the Cardan offset ``tau`` the twist coordinate absorbs even with
+    both bending joints at their stops, ``2 atan(tan^2(pi/6)) = 0.64 rad``.
+    """
+    cardan_at_the_stops = 2.0 * math.atan(math.tan(cu.BEND_LIMIT / 2.0) ** 2)
+    assert cardan_at_the_stops == pytest.approx(0.6435, abs=1e-4)
+    assert cu.TWIST_LIMIT > cardan_at_the_stops
+    for index in range(SPEC.segment_count - 1):
+        limit = joints[f"joint_twist_{index:02d}"].find("limit")
+        assert float(limit.get("upper")) == pytest.approx(cu.TWIST_LIMIT)
+        assert float(limit.get("lower")) == pytest.approx(-cu.TWIST_LIMIT)
+        assert float(limit.get("effort")) >= SPEC.twist_stiffness * cu.TWIST_LIMIT
+
+
+def test_node_joint_name_helpers_agree_with_the_document(joints: dict) -> None:
+    """``bend_joint_names`` and ``twist_joint_names`` list node ``i`` at position ``i``.
+
+    ``TorsionCoupling`` pairs the three lists element by element, so an ordering slip here
+    would pair a node's twist with its neighbour's bend.
+    """
+    pitch, yaw = cu.bend_joint_names(SPEC)
+    twist = cu.twist_joint_names(SPEC)
+    assert len(pitch) == len(yaw) == len(twist) == SPEC.segment_count - 1
+    for index, (p, y, t) in enumerate(zip(pitch, yaw, twist, strict=True)):
+        assert p == f"joint_bend_{index:02d}_y" and p in joints
+        assert y == f"joint_bend_{index:02d}_z" and y in joints
+        assert t == f"joint_twist_{index:02d}" and t in joints
 
 
 def test_the_chain_reaches_its_declared_length(joints: dict) -> None:
@@ -275,6 +358,19 @@ def test_every_body_has_a_positive_mass(links: dict) -> None:
         assert float(inertial.find("mass").get("value")) > 0.0, f"{name} has zero mass"
 
 
+@pytest.mark.parametrize("variant", ["catheter_5f", "catheter_5f_rigid"])
+def test_the_mass_budget_is_exact_for_every_variant(variant: str) -> None:
+    """Two auxiliary bodies per node or one, the shaft still weighs exactly ``N m_seg``."""
+    spec = cs.CATHETER_SPECS[variant]
+    root = ET.fromstring(cu.build_catheter_urdf(spec).split("-->", 1)[1])
+    total = sum(
+        float(link.find("inertial/mass").get("value"))
+        for link in root.findall("link")
+        if link.get("name").startswith(("link_", "aux_"))
+    )
+    assert total == pytest.approx(spec.total_mass, rel=1e-12)
+
+
 def test_the_catheter_mass_budget_is_exact(links: dict) -> None:
     """Links plus auxiliaries weigh exactly ``N * m_seg``.
 
@@ -333,9 +429,10 @@ def test_shaft_links_carry_their_geometry_and_auxiliaries_do_not(links: dict) ->
         assert link.find("visual") is not None
         assert link.find("collision") is not None
     for index in range(SPEC.segment_count - 1):
-        aux = links[f"aux_{index:02d}"]
-        assert aux.find("visual") is None
-        assert aux.find("collision") is None
+        for name in (f"aux_{index:02d}", f"aux_{index:02d}_t"):
+            aux = links[name]
+            assert aux.find("visual") is None
+            assert aux.find("collision") is None
 
 
 def test_shaft_geometry_matches_the_specification(links: dict) -> None:

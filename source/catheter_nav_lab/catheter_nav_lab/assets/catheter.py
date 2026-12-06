@@ -11,26 +11,35 @@ tensor API in newton metres per radian and mean what they say.
 The bending joints are configured as actuators but are never commanded. ``Articulation``
 initialises every joint position target to zero, so an implicit PD holding a zero target is
 exactly a torsional spring pulling the shaft towards straight. That is the whole passive
-bending model, and it is why there are 78 "actuators" and only 2 actions.
+bending model, and it is why there are 78 bending "actuators" and only 2 actions.
+
+The 39 twist joints are the same kind of implicit spring with one difference: their target
+is **not** zero. :class:`catheter_nav_lab.mechanics.torsion.TorsionCoupling` rewrites it every
+physics step so that the spring acts on the discrete-elastic-rod twist rather than on the
+joint coordinate, and adds the small bend-twist coupling efforts on the bending joints.
+Anything that steps this articulation without calling it is running the uncorrected model.
 """
 
 from __future__ import annotations
+
+import math
 
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets import ArticulationCfg
 from isaaclab.sensors import ContactSensorCfg
 
-from ..paths import CATHETER_USD_PATH
+from ..paths import catheter_asset_paths
 from .catheter_spec import (
     ARMATURE,
     BENDING_DAMPING,
-    BENDING_STIFFNESS,
     CATHETER_SPEC,
     INSERTION_SPEED_MAX,
     ROLL_RATE_MAX,
+    TWIST_ARMATURE,
+    CatheterSpec,
 )
-from .catheter_urdf import BEND_LIMIT
+from .catheter_urdf import BEND_LIMIT, TWIST_LIMIT
 
 __all__ = [
     "CATHETER_CFG",
@@ -78,27 +87,78 @@ raise it: the catheter is heavily over-damped, so velocity-level error has nothi
 accumulate into."""
 
 
+def _twist_damping(spec: CatheterSpec, armature: float) -> float:
+    """``2 zeta sqrt(k_t J_eff)`` at ``zeta = 2`` for a given twist armature.
+
+    Recomputed rather than read from :data:`~.catheter_spec.TWIST_DAMPING` so that a variant
+    with a different Poisson ratio, or an armature sweep, keeps the same damping ratio.
+    """
+    radius_sq = (spec.outer_diameter / 2.0) ** 2 + (spec.inner_diameter / 2.0) ** 2
+    inertia = spec.segment_mass * radius_sq / 2.0 + armature
+    return 4.0 * math.sqrt(spec.twist_stiffness * inertia)
+
+
 def get_catheter_cfg(
     prim_path: str = "{ENV_REGEX_NS}/Catheter",
     usd_path: str | None = None,
     spawn_position: tuple[float, float, float] = (0.0, 0.0, 0.0),
     spawn_rotation: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
+    spec: CatheterSpec = CATHETER_SPEC,
 ) -> ArticulationCfg:
     """Build the catheter articulation configuration.
 
     Args:
         prim_path: Prim path template. The default places one catheter per environment.
-        usd_path: Override for the stage location. Defaults to the generated catheter.
+        usd_path: Override for the stage location. Defaults to the stage generated for
+            ``spec``.
         spawn_position: Root position of the fixed base, in the environment frame.
         spawn_rotation: Root orientation as a ``(w, x, y, z)`` quaternion.
+        spec: Which catheter. :data:`~.catheter_spec.CATHETER_SPEC` has a twist joint at
+            every node; :data:`~.catheter_spec.CATHETER_SPEC_RIGID` is the Phase 1 chain.
 
     Returns:
         The catheter articulation configuration.
     """
+    actuators = {
+        "proximal": ImplicitActuatorCfg(
+            joint_names_expr=["joint_insertion", "joint_roll"],
+            # Zero stiffness with non-zero damping is velocity control: the drive tracks
+            # a velocity target and holds no position. That matches a real catheter
+            # driver, which advances at a commanded rate rather than to a commanded
+            # depth.
+            stiffness=0.0,
+            damping={"joint_insertion": 500.0, "joint_roll": 0.02},
+            effort_limit_sim={"joint_insertion": 5.0, "joint_roll": 0.05},
+            velocity_limit_sim={
+                "joint_insertion": INSERTION_SPEED_MAX,
+                "joint_roll": ROLL_RATE_MAX,
+            },
+        ),
+        "bending": ImplicitActuatorCfg(
+            joint_names_expr=["joint_bend_.*"],
+            stiffness=spec.bending_stiffness,
+            damping=BENDING_DAMPING,
+            armature=ARMATURE,
+            # The spring must be able to exert its own torque at full deflection;
+            # clipping it would make the shaft go limp exactly where it is most bent.
+            effort_limit_sim=2.0 * spec.bending_stiffness * BEND_LIMIT,
+            velocity_limit_sim=100.0,
+        ),
+    }
+    if spec.torsional_compliance:
+        actuators["twist"] = ImplicitActuatorCfg(
+            joint_names_expr=["joint_twist_.*"],
+            stiffness=spec.twist_stiffness,
+            damping=_twist_damping(spec, TWIST_ARMATURE),
+            armature=TWIST_ARMATURE,
+            effort_limit_sim=2.0 * spec.twist_stiffness * TWIST_LIMIT,
+            velocity_limit_sim=100.0,
+        )
+
     return ArticulationCfg(
         prim_path=prim_path,
         spawn=sim_utils.UsdFileCfg(
-            usd_path=str(usd_path or CATHETER_USD_PATH),
+            usd_path=str(usd_path or catheter_asset_paths(spec.name)[1]),
             # Required: without it the contact sensor raises at initialisation, because no
             # prim carries PhysxContactReportAPI and there is nothing for it to bind to.
             activate_contact_sensors=True,
@@ -145,32 +205,7 @@ def get_catheter_cfg(
         # should be free to reach their stops; a soft limit would add an invisible extra
         # spring near the end of travel and quietly stiffen the shaft where it bends most.
         soft_joint_pos_limit_factor=1.0,
-        actuators={
-            "proximal": ImplicitActuatorCfg(
-                joint_names_expr=["joint_insertion", "joint_roll"],
-                # Zero stiffness with non-zero damping is velocity control: the drive tracks
-                # a velocity target and holds no position. That matches a real catheter
-                # driver, which advances at a commanded rate rather than to a commanded
-                # depth.
-                stiffness=0.0,
-                damping={"joint_insertion": 500.0, "joint_roll": 0.02},
-                effort_limit_sim={"joint_insertion": 5.0, "joint_roll": 0.05},
-                velocity_limit_sim={
-                    "joint_insertion": INSERTION_SPEED_MAX,
-                    "joint_roll": ROLL_RATE_MAX,
-                },
-            ),
-            "bending": ImplicitActuatorCfg(
-                joint_names_expr=["joint_bend_.*"],
-                stiffness=BENDING_STIFFNESS,
-                damping=BENDING_DAMPING,
-                armature=ARMATURE,
-                # The spring must be able to exert its own torque at full deflection;
-                # clipping it would make the shaft go limp exactly where it is most bent.
-                effort_limit_sim=2.0 * BENDING_STIFFNESS * BEND_LIMIT,
-                velocity_limit_sim=100.0,
-            ),
-        },
+        actuators=actuators,
     )
 
 
@@ -210,7 +245,7 @@ def get_contact_sensor_cfg(
 
 
 CATHETER_CFG = get_catheter_cfg()
-"""The Phase 1 catheter: 40 links, passive bending springs, two actuated joints."""
+"""The catheter: 40 links, passive bending and twist springs, two actuated joints."""
 
 CONTACT_SENSOR_CFG = get_contact_sensor_cfg()
 """Contact reporting on all 40 shaft links."""

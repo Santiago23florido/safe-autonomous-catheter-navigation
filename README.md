@@ -30,19 +30,23 @@ update, no checkpoints. `_get_rewards()` returns zeros by construction, and
 | Parametric aortic arch centreline | done | 144 stations at 2.000 mm, 0.2860 m long, minimum curvature radius 26.6 mm |
 | Watertight vessel shell | done | 13 824 triangles, watertight, Euler characteristic 0, volume 5.0000e-5 m³ against a Pappus prediction of 5.0587e-5 m³ (1.16 % apart) |
 | Exact triangle-mesh collider | done | `approximation = 'none'` read back off the stage; apex at z = 0.1559 m, exactly as predicted |
-| Serial-link catheter articulation | done | 81 bodies, 80 DOF, 2 actions, shaft mass 1.1200 g against 1.1200 g expected, tip at 0.32000 m |
-| Bending validated against beam theory | done | 3.38 mm measured against 3.07 mm predicted; see the caveat below |
+| Serial-link catheter articulation | done | 120 bodies, 119 DOF, 2 actions, shaft mass 1.1200 g against 1.1200 g expected, tip at 0.32000 m |
+| Bending validated against beam theory | done | 3.21 mm measured against 3.07 mm predicted (+4.7 %); see the caveat below |
+| Torsion validated against theory | done | 0.13015 rad static tip twist against 0.12994 rad predicted (+0.16 %); torque stored and released in the arch |
 | Contact sensing on all 40 links | done | `net_forces_w` of shape (envs, 40, 3), with 3 substeps of history |
 | `DirectRLEnv` with a separate cost channel | done | `extras["cost"]`, `extras["cost_terms"]`, `extras["cost_limit"]` |
-| End-to-end open-loop run | done | 1400 control steps, 4 envs, 15.4 steps/s; peak wall force 0.1448 N; mean episode cost 53.7 against a budget of 25.0 |
-| Offline test suite | done | 166 tests, no simulator required |
+| End-to-end open-loop run | done | 1400 control steps, 4 envs, 4.6 steps/s; peak wall force 0.1449 N; mean episode cost 53.2 against a budget of 25.0 |
+| Offline test suite | done | 207 tests (206 pass, 1 skipped by design), no simulator required |
 
 ### The caveat, stated up front
 
-The simulated catheter is **8–10 % more compliant** than Euler-Bernoulli predicts, and that
-residual belongs to the solver rather than to the model. It does not go away with more solver
-iterations, more armature or longer settling. `docs/catheter_model.md` has the measurements
-and the reasoning; `scripts/validate_bending.py` reproduces them.
+The simulated catheter is **more compliant** than Euler-Bernoulli predicts, and the residual
+belongs to the solver rather than to the model: it did not go away with more solver
+iterations or longer settling. It has also **not stayed put**. Phase 1 measured +10 %; the
+same chain, gains and measurement gave +4.7 % on 2026-12-06, after two NVIDIA driver updates
+and with explicit contact offsets now in the stage, and which of those moved it is not
+established. `docs/catheter_model.md` has the measurements and the reasoning;
+`scripts/validate_bending.py` reproduces them, and `results/torsion/` holds the records.
 
 Recording this is the point. Phase 1 is apparatus, and apparatus with an uncharacterised
 error is not apparatus.
@@ -83,11 +87,21 @@ python -m pip install -e .\source\catheter_nav_lab
 
 ```powershell
 python .\scripts\build_phantom.py  --headless --device cuda:0
-python .\scripts\build_catheter.py --headless --device cuda:0
+python .\scripts\build_catheter.py --headless --device cuda:0 --variant all
 python .\scripts\smoke_env.py      --headless --device cuda:0 --num-envs 4 --steps 1400
 ```
 
-Every script prints measured numbers and ends with `VERDICT: PASS` or `VERDICT: FAIL`.
+The torsion model has two more, each writing its record under `results/torsion/`:
+
+```powershell
+python .\scripts\validate_torsion.py --headless --device cuda:0
+python .\scripts\torsion_arch.py     --headless --device cuda:0 --variant catheter_5f
+```
+
+Every script prints measured numbers and ends with `VERDICT: PASS` or `VERDICT: FAIL`;
+with `--output` (or by default, for the two torsion scripts) it also writes them to a JSON
+record stamped with the commit that produced them.
+
 Nothing under `assets/generated/` is tracked; it is all rebuildable from the two build
 scripts.
 
@@ -121,9 +135,11 @@ Driving the catheter open-loop at full insertion — the crudest possible contro
 only one Phase 1 has — produces a result worth recording:
 
 ```
-peak wall force     : 0.1448 N     (above F_safe = 0.05, below F_perf = 0.75)
-mean episode cost   : 53.7163      (budget d = 25.0)
+peak wall force     : 0.1449 N     (above F_safe = 0.05, below F_perf = 0.75)
+mean episode cost   : 53.2392      (budget d = 25.0)
 ```
+
+That is `results/torsion/smoke_catheter_5f.json`; the rigid chain gives 0.1448 N and 53.67.
 
 Pushing blindly into an arch **violates the safety budget by 2.1×**. That is the right
 answer, and it is the first evidence that the constraint is neither vacuous nor unreachable:
@@ -145,6 +161,7 @@ long enough (see `CHANGELOG.md`).
 | `docs/architecture.md` | Layering, layout, data flow, and what was measured rather than assumed |
 | `docs/phantom_pipeline.md` | Anatomy to collider, and why `mesh_approximation_name = "none"` is the only correct answer |
 | `docs/catheter_model.md` | The discrete elastic rod, the `k = EI/L` identity, and the armature at length |
+| `docs/torsion_model.md` | What was missing in roll, the literature, the twist model and its validation |
 | `docs/safety_cost.md` | The CMDP formulation, the thresholds and how much to trust each |
 | `docs/development_plan.md` | What Phase 2 and Phase 3 need |
 | `CHANGELOG.md` | A lab notebook, including the things that turned out to be wrong |
@@ -155,8 +172,13 @@ Every one of these is discussed properly in the documents above.
 
 - **The branch ostia are not cut.** The three supra-aortic trunks are rendered but cannot be
   entered, so the Phase 1 task is traversing the arch rather than cannulating a branch.
-- **No torsional compliance.** Roll is transmitted rigidly from the proximal end to the tip;
-  a real catheter stores torque and releases it as whip.
+- **`GJ / EI` is an isotropic estimate** (ν = 0.4), not a measurement on a braided shaft;
+  every windup the model predicts scales as `1 / GJ`.
+- **The tip is straight**, so its roll is geometrically invisible until a pre-shaped tip is
+  added; torsion acts today through friction, windup and whip.
+- **The straight tip wedges at the arch entrance.** Open-loop insertion stalls at
+  0.162–0.165 m with the default wall friction (`μ = 0.5`), and the proximal roll drive,
+  limited to 0.05 N·m, cannot turn a wedged shaft at the commanded 1 rev/s.
 - **Friction is excluded from the cost.** `net_forces_w` is normal force only, so the cost
   under-reports the mechanical interaction — the wrong direction for a safety measure.
 - **The perforation threshold is a proxy**, not a measurement on tissue.
