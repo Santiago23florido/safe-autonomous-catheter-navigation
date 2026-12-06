@@ -1,0 +1,39 @@
+{
+  "script": "scripts/smoke_env.py",
+  "git_commit": "ac10ecadab6635cc9525d6e60aa594b4d6cfff76",
+  "utc": "2026-12-06T10:57:01Z",
+  "variant": "catheter_5f",
+  "num_envs": 4,
+  "bodies": 120,
+  "dof": 119,
+  "control_steps": 1400,
+  "insertion_action": 1.0,
+  "roll_action": 0.0,
+  "insertion_reached_m": [
+    0.16434432566165924,
+    0.16460572183132172
+  ],
+  "wall_clock_s": 306.7796895999927,
+  "control_steps_per_s": 4.563535486411918,
+  "env_steps_per_s": 18.25414194564767,
+  "peak_wall_force_N": 0.14490661025047302,
+  "peak_step_cost": 0.1355808824300766,
+  "mean_episode_cost": 53.239227294921875,
+  "cost_limit": 25.0,
+  "peak_shaft_twist_rad": 0.0022290446795523167,
+  "peak_node_twist_rad": 7.492499571526423e-05,
+  "furthest_tip_reach_m": 0.14634527266025543,
+  "peak_vram_mib": 0.2568359375,
+  "checks": {
+    "the observation width matches the declared layout": true,
+    "the articulation has the expected bodies": true,
+    "the articulation has the expected degrees of freedom": true,
+    "the contact sensor covers every shaft link": true,
+    "the torsion diagnostics are present and finite": true,
+    "the reward is identically zero (Phase 1 has no objective)": true,
+    "the cost channel is present and separate from the reward": true,
+    "the cost is finite and non-negative throughout": true,
+    "the catheter advanced": true
+  },
+  "verdict": "PASS"
+}

@@ -1,0 +1,72 @@
+{
+  "script": "scripts/validate_torsion.py",
+  "git_commit": "ac10ecadab6635cc9525d6e60aa594b4d6cfff76",
+  "utc": "2026-12-06T10:32:35Z",
+  "device": "cuda:0",
+  "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+  "physics_dt_s": 0.002,
+  "torsional_rigidity_Nm2": 0.00024011270675316343,
+  "twist_stiffness_Nm_per_rad": 0.03001408834414543,
+  "configured_twist_armature": 1.21e-07,
+  "kinematics": {
+    "nodes": 39,
+    "bend_amplitude_rad": 0.3,
+    "max_quaternion_misalignment": 1.7595763190936253e-07,
+    "max_rod_twist_error_rad": 5.230209573769962e-07
+  },
+  "static_torsion": {
+    "tip_torque_Nm": 0.0001,
+    "predicted_twist_rad": 0.1299389791647874,
+    "predicted_twist_per_node_rad": 0.0033317686965330094,
+    "settle_steps": 2000,
+    "by_armature": {
+      "0.000e+00": {
+        "twist_joint_sum_rad": -331651828446.1843,
+        "twist_from_body_poses_rad": 1.6689710278471424,
+        "node_twist_spread_rad": 358378037249.0174,
+        "max_bend_angle_rad": 20192018432.0,
+        "roll_creep_rad": -16088539136.0,
+        "error_vs_prediction": -2552365968842.3174,
+        "diverged": true
+      },
+      "1.210e-08": {
+        "twist_joint_sum_rad": 0.13620497006922905,
+        "twist_from_body_poses_rad": 0.13620554904595972,
+        "node_twist_spread_rad": 0.0002779751084744735,
+        "max_bend_angle_rad": 2.261325704466799e-08,
+        "roll_creep_rad": 67.81852722167969,
+        "error_vs_prediction": 0.04822256527423683,
+        "diverged": false
+      },
+      "1.210e-07": {
+        "twist_joint_sum_rad": 0.13014797028154135,
+        "twist_from_body_poses_rad": 0.13014804652401057,
+        "node_twist_spread_rad": 9.957235306500521e-06,
+        "max_bend_angle_rad": 1.7274940367073555e-09,
+        "roll_creep_rad": 7.959403991699219,
+        "error_vs_prediction": 0.0016083789336910116,
+        "diverged": false
+      },
+      "1.210e-06": {
+        "twist_joint_sum_rad": 0.12993299122899774,
+        "twist_from_body_poses_rad": 0.1299304720585024,
+        "node_twist_spread_rad": 3.1804665923031855e-07,
+        "max_bend_angle_rad": 1.7284984554777338e-09,
+        "roll_creep_rad": 0.8239838480949402,
+        "error_vs_prediction": -4.6082675330696736e-05,
+        "diverged": false
+      }
+    }
+  },
+  "armature_convergence_last_decade": 0.0016545378545524821,
+  "verdicts": {
+    "A: PhysX link orientations match Ry(a) Rz(b) Rx(t) at every node": true,
+    "A: the rod twist from body poses equals t + tau(a, b)": true,
+    "B: the static twist is within tolerance of torsion theory": true,
+    "B: joint-space and body-pose twists agree": true,
+    "B: the twist is uniform along the shaft, as an end torque requires": true,
+    "B: a pure torque does not bend a straight shaft": true,
+    "B: the result has stopped depending on the armature": true
+  },
+  "verdict": "PASS"
+}

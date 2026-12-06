@@ -1,0 +1,26 @@
+{
+  "script": "scripts/validate_bending.py",
+  "git_commit": "ac10ecadab6635cc9525d6e60aa594b4d6cfff76",
+  "utc": "2026-12-06T10:38:02Z",
+  "variant": "catheter_5f_rigid",
+  "tip_force_N": 0.0001,
+  "predicted_deflection_m": 0.0030690349364635512,
+  "predicted_if_load_at_tip_m": 0.003128435612653167,
+  "settle_steps": 3000,
+  "deflection_by_armature_m": {
+    "0.000e+00": 0.1175723522901535,
+    "1.700e-08": 0.007280055433511734,
+    "1.700e-07": 0.0032138056121766567,
+    "1.700e-06": 0.0031787543557584286
+  },
+  "configured_armature": 1.7e-07,
+  "configured_error": 0.047171400362071056,
+  "armature_convergence_last_decade": 0.011026726980249835,
+  "verdicts": {
+    "the measured deflection is within tolerance of beam theory": true,
+    "the result has stopped depending on the armature": true,
+    "the shaft deflects in the direction of the load": true,
+    "the deflection is not degenerate": true
+  },
+  "verdict": "PASS"
+}
