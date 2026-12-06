@@ -7,6 +7,93 @@ part.
 
 ## Unreleased
 
+### Torsional compliance
+
+#### What was built
+
+- **A twist joint at every node.** Each interior node is now pitch, yaw and twist, three
+  coincident revolute joints: 120 bodies and 119 DOF, against 81 and 80 before. The twist
+  spring is `k_t = GJ / L = 3.0014e-2 N·m/rad`, with `GJ = EI / (1 + ν)` at `ν = 0.4`. The
+  twist armature is 1.21e-7 kg·m², the smallest value that brings the bare 7.6 kHz twist mode
+  to `ω·dt ≤ 1`, and the damping gives `ζ = 2`.
+- **The discrete-elastic-rod twist, not the joint coordinate.** Following Bergou *et al.*
+  (2008), the energy acts on `m = t + τ(a, b)`, the twist measured against the
+  parallel-transported frame. `mechanics/torsion.py::TorsionCoupling` rewrites each twist
+  joint's target to `−τ` every physics step, so the stiff part stays implicit, and applies
+  the coupling `−k_t m ∂τ/∂a`, `−k_t m ∂τ/∂b` to the bending joints as feed-forward effort.
+  `tests/test_torsion.py` checks that the applied forces are the gradient of a single energy.
+- **A rigid variant for ablation.** `catheter_5f_rigid` is the old 81-body chain. The
+  environment selects it with `catheter_variant`, and `twist_coupling = False` keeps the
+  naive joint-coordinate spring for comparison.
+- **Provenance.** Every script that publishes a number can write it to a JSON record stamped
+  with the script, the commit and the time (`provenance.py`). A record is marked `-dirty` only
+  when code under `source/`, `scripts/` or `configs/` was uncommitted.
+
+#### Measured
+
+All on 2026-12-06 from `ac10eca`, with the records under `results/torsion/`;
+`docs/torsion_model.md` has the tables.
+
+- **Joint convention.** PhysX's link poses match `Ry(a) Rz(b) Rx(t)` to 1.8e-7, and the rod
+  twist `t + τ(a, b)` to 5.2e-7 rad.
+- **Static torsion.** 0.13015 rad under 1e-4 N·m at the tip, against 0.12994 rad predicted:
+  +0.16 %. Ten times the armature changes it by 0.17 %; with no armature the chain diverges.
+- **Rolling at the arch entrance.** Two turns commanded at 1 rev/s: the compliant shaft
+  winds up 0.034 rad and releases 0.030 rad of it within a second of the stop, while the
+  rigid chain stores nothing. A geometric phase of about −0.02 rad appears in every
+  variant, and tip spin = proximal roll + elastic twist + geometric phase closes to
+  2e-5 rad.
+- **Environment.** Both variants pass the smoke run. The twist joints cut throughput from
+  10.2 to 4.6 control steps/s in four environments.
+- **Bending, re-measured on both variants:** +4.65 % with the twist joints and +4.72 %
+  without, against the discrete beam, so the twist joints do not change bending.
+
+#### Things that turned out to be wrong
+
+- **"Roll is transmitted rigidly to the tip" was false.** It was written as a limitation, but
+  the rigid chain did not transmit roll 1:1 either. A pitch-yaw universal joint is a Cardan
+  joint, and through a bend `β` it transmits rotation as `tan φ_out = tan φ_in / cos β`.
+  Inside the arch's tightest bend (`β = 0.301 rad` per node), the worst tip-spin error over a
+  turn is 1.32° for one node, 13.04° for ten and 25.43° for twenty. The error averages to zero
+  over a turn, so the tip keeps up on average and oscillates twice per revolution, which a
+  short open-loop run never showed. The exact identity behind it is also what fixed it: the
+  tip error equals the sum of the universal joints' intrinsic twists `τ(a, b)`.
+- **The first guess at the twist at both bend limits was 0.55 rad.** It is 0.6435 rad, now
+  asserted in `tests/test_catheter_urdf.py`. The twist limit of ±π/2 clears it either way.
+- **The bending residual is not the 8–10 % that Phase 1 recorded.** Re-measured on
+  2026-12-06 with the same chain, gains and measurement, the shaft is +4.65 % compliant
+  against the discrete beam (+3.65 % at ten times the armature), not +10 % (+8 %), and at
+  zero armature it is 38× soft rather than 53×. What moved it is not established. Between
+  the two measurements the NVIDIA driver was updated twice (installed files dated
+  2026-10-28 and 2026-12-05), and since 2026-09-04 the generated stage carries explicit
+  contact offsets. A solver residual is a property of the whole installation, so it has to
+  be re-measured, not quoted.
+- **Four defects in three scripts**, found on the first GPU runs, none of which produced a
+  number that looked wrong:
+  - `validate_torsion.py` placed its cantilevers 0.05 m apart. The zero-armature one
+    diverged and struck its neighbour, which then read 0.02 rad of bend under a pure torque
+    and failed the check. They are now 2.5 shaft lengths apart, and a diverged row is
+    reported as diverged.
+  - `torsion_arch.py` assumed the catheter reached 0.24 m and that the proximal end turned
+    as commanded. The straight tip wedges at 0.162 m and the roll drive saturates at
+    0.05 N·m. Both are now measured and recorded, and the run only has to make one full turn.
+  - `torsion_arch.py` integrated the tip's angular velocity once per control step and read
+    the whole tip lag as elastic twist. The integration drifted 0.07–0.20 rad, and a third
+    of the lag was geometric. The spin is now read from link poses and the lag decomposed.
+  - `smoke_env.py` read the articulation after `env.close()` and crashed after a passing
+    run.
+
+#### Decisions and their alternatives
+
+- **No cluster.** Each validation takes minutes on the local 8 GB card. Running Isaac Sim on
+  the shared cluster would need a container over 15 GB for no gain.
+- **`GJ / EI` is an isotropic estimate.** The primary sources for measured catheter
+  rigidities were not accessible, so the ratio is exposed as `CatheterSpec.poisson_ratio`
+  and documented as the weakest number in `docs/torsion_model.md`.
+- **A twist joint per node, not a Cosserat solver.** An XPBD rod in Warp would not plug into
+  `Articulation`, `ContactSensor` or cloning. The joint chain with the DER energy is the
+  approach Chen, Bretl & Pham (2023) take for MuJoCo.
+
 ### Phase 1 — environment construction
 
 #### What was built
@@ -165,7 +252,8 @@ print a measurement next to a prediction.
 #### Known limitations carried into Phase 2
 
 The branch ostia are not cut, so branch cannulation is impossible. There is no torsional
-compliance, so roll transmits rigidly to the tip. Friction is excluded from the cost, which
+compliance, so roll transmits rigidly to the tip (addressed, and corrected, under
+*Torsional compliance* above). Friction is excluded from the cost, which
 under-reports the mechanical interaction — the wrong direction for a safety measure. The
 perforation threshold is a proxy rather than a measurement. The wall is rigid and the anatomy
 is one idealised arch. Self-collision is off, which is what makes every contact force

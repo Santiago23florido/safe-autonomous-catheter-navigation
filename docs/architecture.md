@@ -10,8 +10,8 @@ independently of whether the simulation happens to be running.
 
 | Tier | Modules | Dependencies | Reached how |
 |---|---|---|---|
-| **1** | `paths`, `geometry/vessel_spec`, `assets/catheter_spec`, `assets/catheter_urdf`, `safety/cost_spec`, `tasks/direct/catheter_nav/__init__` | standard library (+ `gymnasium` for the registration) | imported directly |
-| **2** | `geometry/centerline`, `geometry/tube_mesh`, `safety/cost_terms`, `navigation/progress` | `numpy`, `torch`, `trimesh` | tests use `pytest.importorskip` |
+| **1** | `paths`, `provenance`, `geometry/vessel_spec`, `assets/catheter_spec`, `assets/catheter_urdf`, `safety/cost_spec`, `tasks/direct/catheter_nav/__init__` | standard library (+ `gymnasium` for the registration) | imported directly |
+| **2** | `geometry/centerline`, `geometry/tube_mesh`, `safety/cost_terms`, `navigation/progress`, `mechanics/torsion` | `numpy`, `torch`, `trimesh` | tests use `pytest.importorskip` |
 | **3** | `assets/catheter`, `assets/phantom`, `catheter_nav_env`, `catheter_nav_env_cfg` | Isaac Lab | module-level `__getattr__`, function-local imports, string gym entry points |
 
 The property this buys is asserted, not assumed:
@@ -51,13 +51,16 @@ safe-autonomous-catheter-navigation/
 │   ├── sim/isaac_lab.yaml
 │   └── tasks/catheter_nav.yaml
 ├── docs/                       one document per subsystem
-├── scripts/                    seven executables, each ending in a VERDICT
+├── results/                    measurement records: JSON stamped with the producing commit
+├── scripts/                    nine executables, each ending in a VERDICT
 └── source/catheter_nav_lab/catheter_nav_lab/
     ├── paths.py                where generated artefacts live
+    ├── provenance.py           stamps every record with script, commit and time
     ├── geometry/               anatomy → centreline → watertight mesh
     ├── assets/                 spec → URDF → USD → Isaac Lab cfg, for both bodies
     ├── safety/                 thresholds and the cost model
     ├── navigation/             centreline projection
+    ├── mechanics/              the discrete-elastic-rod twist (docs/torsion_model.md)
     └── tasks/direct/catheter_nav/
 ```
 
@@ -69,10 +72,10 @@ obvious format to target.
 ## Data flow
 
 ```
-vessel_spec (9 control points)                catheter_spec (EI, N, L, dt, armature)
+vessel_spec (9 control points)                catheter_spec (EI, GJ, N, L, dt, armatures)
         │                                              │
         ▼                                              ▼
-   centerline  ──── 144 stations, RM frame        catheter_urdf  ──── 81 bodies, 80 joints
+   centerline  ──── 144 stations, RM frame        catheter_urdf  ──── 120 bodies, 119 joints
         │                                              │
         ▼                                              ▼
    tube_mesh  ───── watertight, genus 1           UrdfConverter + write_contact_offsets
@@ -83,9 +86,11 @@ vessel_spec (9 control points)                catheter_spec (EI, N, L, dt, armat
         └──────────────────┬───────────────────────────┘
                            ▼
                     CatheterNavEnv
+                    ├─ _apply_action     ← mechanics/torsion (every physics substep)
                     ├─ observation (38)  ← navigation/progress
                     ├─ reward = 0        ← Phase 1 boundary
-                    └─ extras["cost"]    ← safety/cost_terms ← ContactSensor
+                    ├─ extras["cost"]    ← safety/cost_terms ← ContactSensor
+                    └─ extras["torsion"] ← mechanics/torsion (diagnostic only)
 ```
 
 ## The scripts
@@ -98,9 +103,11 @@ numbers, ends with `VERDICT: PASS` or `VERDICT: FAIL`, and exits 0 or 1.
 | `list_tasks.py` | Lists registered gym tasks | no |
 | `build_phantom.py` | Generates and converts the vessel; checks the stage orientation | for the conversion only |
 | `view_phantom.py` | Spawns the phantom, reports the collider PhysX built | yes |
-| `build_catheter.py` | Generates the URDF and converts it | for the conversion only |
-| `view_catheter.py` | Reports bodies, DOF, masses, gains and tip position | yes |
+| `build_catheter.py` | Generates the URDF and converts it, per variant (`--variant`) | for the conversion only |
+| `view_catheter.py` | Reports bodies, DOF, masses, bending and twist gains and tip position | yes |
 | `validate_bending.py` | Cantilever against Euler-Bernoulli, armature sweep | yes |
+| `validate_torsion.py` | Joint convention against PhysX body poses; static twist against `T L / GJ`, armature sweep | yes |
+| `torsion_arch.py` | Rolls the shaft inside the arch and measures how the tip follows, per variant | yes |
 | `smoke_env.py` | Builds the env through `gym.make` and steps it open-loop | yes |
 
 The shared preamble is deliberate in its ordering: `# ruff: noqa: E402, I001` licenses the
@@ -130,9 +137,15 @@ or measured and recorded. Where the two disagreed, the code changed:
   importer's prims are instanced. They are now written into the generated stage.
 - The **phantom** was reported as having no collider, because `stage.Traverse()` does not
   descend into instance proxies by default.
+- **Roll** was documented as transmitted rigidly from the proximal end to the tip. Through a
+  bend, a chain of universal joints transmits it like a Cardan shaft, with a tip error of up
+  to 13° over ten nodes of the arch. The chain now has a twist joint at every node, and its
+  spring acts on the discrete-elastic-rod twist (`docs/torsion_model.md`).
 
-None of these raised an exception. All four were found by scripts that print measurements and
-compare them against a prediction, which is the argument for writing scripts that way.
+None of these raised an exception. The first four were found by scripts that print
+measurements and compare them against a prediction, which is the argument for writing scripts
+that way. The fifth was found by composing rotation matrices joint by joint and comparing the
+tip with a closed form, which is the same argument one level down.
 
 ## Where Phase 2 plugs in
 

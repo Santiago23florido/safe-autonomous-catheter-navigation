@@ -1,9 +1,12 @@
 # The catheter model
 
 A 5 French diagnostic catheter modelled as a **discrete elastic rod**: 40 rigid links of
-8 mm joined by universal joints whose torsional springs reproduce Euler-Bernoulli bending.
+8 mm joined at every node by a pitch/yaw pair whose springs reproduce Euler-Bernoulli
+bending, and a twist joint whose spring acts on the discrete-elastic-rod twist. The twist is
+documented on its own in `docs/torsion_model.md`; this document covers bending.
 
-It is not a Cosserat rod, and this document is partly about what that costs.
+It is not a Cosserat rod (no shear, no stretch), and this document is partly about what that
+costs.
 
 ## Why an articulation and not a deformable
 
@@ -94,16 +97,19 @@ The tempting defence is: armature is a joint-space inertia, inertia does not app
 static force balance, therefore the deflected shape is exactly unaffected. That is true of
 exact statics and **false of this solver**. Measured, everything else held fixed:
 
-| armature (kg·m²) | tip deflection | vs theory |
-|---|---|---|
-| 0 | 161.6 mm | +5167 % |
-| 1.7e-8 | 5.62 mm | +83 % |
-| **1.7e-7** | **3.38 mm** | **+10 %** |
-| 1.7e-6 | 3.32 mm | +8 % |
+| armature (kg·m²) | Phase 1, 2026-08-30 | 2026-12-06, rigid chain | 2026-12-06, twist joints |
+|---|---|---|---|
+| 0 | 161.6 mm, +5167 % | 117.57 mm, +3731 % | 117.26 mm, +3721 % |
+| 1.7e-8 | 5.62 mm, +83 % | 7.28 mm, +137 % | 7.28 mm, +137 % |
+| **1.7e-7** | **3.38 mm, +10 %** | **3.21 mm, +4.72 %** | **3.21 mm, +4.65 %** |
+| 1.7e-6 | 3.32 mm, +8 % | 3.18 mm, +3.58 % | 3.18 mm, +3.65 % |
+
+The 2026-12-06 columns are `results/torsion/validate_bending_catheter_5f_rigid.json` and
+`validate_bending_catheter_5f.json`; the Phase 1 column predates the JSON records.
 
 PhysX does not solve statics; it integrates dynamics towards them. When `ω·dt` is far above
 1 the implicit joint drive is badly under-resolved and the chain reads as catastrophically
-softer than its stiffness says — at zero armature, fifty times softer. The armature is what
+softer than its stiffness says — at zero armature, forty to fifty times softer. The armature is what
 makes the drive resolvable, and the converged answer depends on it until it is large enough.
 
 ### The argument that survives
@@ -116,11 +122,14 @@ makes the drive resolvable, and the converged answer depends on it until it is l
    bending a legitimate description at the control level.
 
 Two costs, both recorded rather than hidden: transient bending response is roughly **17×
-slower than physical**, and the converged shaft is **8–10 % more compliant** than
-Euler-Bernoulli predicts. That residual is a solver property, not an armature artefact — it
-does not go away with more armature, more solver iterations, or longer settling. Work on
-dynamic response or on absolute force accuracy has to revisit it; the way out is a smaller
-timestep.
+slower than physical**, and the converged shaft is **more compliant** than Euler-Bernoulli
+predicts. That residual is a solver property, not an armature artefact — in Phase 1 it did
+not go away with more solver iterations or longer settling, and more armature shrinks it
+only slowly. It is also not stable across the installation: **+10 %** in Phase 1, **+4.7 %**
+on 2026-12-06 with the same chain, gains and measurement. Between the two, the NVIDIA driver
+was updated twice and the generated stage gained explicit contact offsets; which of them
+moved it is not established. Work on dynamic response or on absolute force accuracy has to
+re-measure it rather than quote it; the way out is a smaller timestep.
 
 ## Topology
 
@@ -133,15 +142,23 @@ base                          fixed to the world (fix_base=True)
          └─ joint_bend_00_y   revolute +Y at the distal end of link_00
             aux_00            near-massless, hosts the second axis
              └─ joint_bend_00_z  revolute +Z, coincident with the pitch joint
-                link_01
-                ⋮
-                link_39       the distal link
+                aux_00_t      near-massless, hosts the third axis
+                 └─ joint_twist_00  revolute +X of the bent frame: the child's own axis
+                    link_01
+                    ⋮
+                    link_39   the distal link
 ```
 
-**81 bodies, 80 DOF, 2 actions.** Every interior node is a universal joint, because URDF has
-no universal joint primitive and a single-axis chain with alternating pitch and yaw axes
-bends anisotropically at the one-segment wavelength — and the aortic arch turns in a plane
-aligned with neither axis.
+**120 bodies, 119 DOF, 2 actions.** Every interior node is three coincident revolutes,
+because URDF has no universal or spherical joint primitive. The pitch/yaw pair is needed
+because a single-axis chain with alternating pitch and yaw axes bends anisotropically at the
+one-segment wavelength — and the aortic arch turns in a plane aligned with neither axis. The
+twist joint comes last so that its axis is the child link's centreline.
+
+The torsionally rigid Phase 1 chain — 81 bodies, 80 DOF, no `aux_*_t` and no `joint_twist_*`
+— is still buildable as `catheter_5f_rigid` for ablations. The bending joints, gains and
+masses of the two variants are identical, and so is their bending: +4.72 % and +4.65 % in
+the cantilever test below.
 
 ### The tip is not where you think
 
@@ -158,20 +175,24 @@ rotation. Both quantities are reported separately by `view_catheter.py`.
 
 `python .\scripts\view_catheter.py --headless --device cuda:0`
 
-| Property | Expected | Measured |
-|---|---|---|
-| Bodies | 81 | 81 |
-| Degrees of freedom | 80 | 80 |
-| Base fixed | yes | yes |
-| Shaft mass | 1.1200 g | 1.1200 g |
-| Bending joints | 78 | 78 |
-| Stiffness at PhysX | 4.201972e-2 | 4.201972e-2 |
-| Damping at PhysX | 3.386669e-4 | 3.386669e-4 |
-| Armature at PhysX | 1.7e-7 | 1.7e-7 |
-| Tip link frame from root | 0.31200 m | 0.31200 m |
-| Physical tip from root | 0.32000 m | 0.32000 m |
-| Settled bend angle | 0 | 0.000e+00 rad |
-| Settled bend rate | 0 | 0.000e+00 rad/s |
+Measured on 2026-12-06 for both variants, with `--variant catheter_5f` and
+`--variant catheter_5f_rigid`; the records are `results/torsion/view_catheter_*.json`.
+
+| Property | Expected | `catheter_5f` | `catheter_5f_rigid` |
+|---|---|---|---|
+| Bodies | 120 / 81 | 120 | 81 |
+| Degrees of freedom | 119 / 80 | 119 | 80 |
+| Base fixed | yes | yes | yes |
+| Shaft mass | 1.1200 g | 1.1200 g | 1.1200 g |
+| Bending stiffness at PhysX | 4.201972e-2 | 4.201972e-2 | 4.201972e-2 |
+| Bending damping at PhysX | 3.386669e-4 | 3.386669e-4 | 3.386669e-4 |
+| Bending armature at PhysX | 1.7e-7 | 1.7e-7 | 1.7e-7 |
+| Twist joints | 39 / 0 | 39 | 0 |
+| Twist stiffness at PhysX | 3.001409e-2 | 3.001409e-2 | — |
+| Tip link frame from root | 0.31200 m | 0.31200 m | 0.31200 m |
+| Physical tip from root | 0.32000 m | 0.32000 m | 0.32000 m |
+| Settled bend angle | 0 | 0 rad | 0 rad |
+| Settled node twist | 0 | 0 rad | 0 rad |
 
 That the stiffness arrives unchanged is worth its own line: it is the check that the
 `π/180` factor in the URDF importer's own drive path was successfully avoided by setting
@@ -198,18 +219,25 @@ tip-load closed form (3.128 mm).
 
 ## Known limitations
 
-**Not a Cosserat rod.** No torsional compliance along the shaft: roll applied at the
-proximal end is transmitted rigidly to the tip, whereas a real catheter stores torque and
-releases it as whip. This is probably the largest fidelity gap, and it matters most for
-branch cannulation, which Phase 1 does not do.
+**Torsion — resolved, with a correction to this section.** The Phase 1 version of this
+paragraph said roll was "transmitted rigidly to the tip". It was not even that: through a
+bend, the universal-joint chain transmitted roll like a Cardan shaft, with a tip error of up
+to 13° over ten nodes of the arch. Both that error and the missing torque storage are fixed
+by the twist joints; `docs/torsion_model.md` has the derivation, the literature and the
+measurements, and its own list of what torsion still does not capture (a measured `GJ / EI`,
+a shaped tip, a calibrated friction coefficient).
+
+**Not a Cosserat rod.** No shear and no stretch. For a slender catheter both are far stiffer
+than bending and twist, which is why Kirchhoff (and DER) drop them.
 
 **No axial compliance.** The links are rigid, so the shaft cannot stretch or compress. Real
 catheters do both slightly, and it is part of how force at the proximal end fails to reach
 the tip.
 
 **Discretisation is 3.72 % stiff**, and known to be, from the closed form. The simulated
-shaft is nonetheless 8-10 % *softer* than theory, from the solver residual above, so the
-two errors partly cancel and the net is about 5-6 % soft. Neither is corrected for.
+shaft is nonetheless *softer* than the discrete beam, from the solver residual above —
++4.7 % today, +10 % in Phase 1 — so the two errors partly cancel and the net is about 1 %
+soft today (5–6 % in Phase 1). Neither is corrected for.
 
 **Transient dynamics are ~17× slow**, from the armature. Statics are exact.
 

@@ -60,10 +60,23 @@ aortic quads whose four corners lie inside a branch cylinder, then stitch the br
 proximal ring to the resulting hole. Roughly fifteen lines of numpy, no new dependency. See
 `docs/phantom_pipeline.md`.
 
-**Torsional compliance.** The chain transmits roll rigidly from the proximal end to the tip.
-A real catheter stores torque and releases it as whip, and that is exactly the behaviour that
-makes branch cannulation hard. Without it, Phase 3 would make cannulation look easier than it
-is. This is the strongest argument for eventually moving to a Cosserat rod.
+**Torsional compliance — done, ahead of Phase 2.** Every node now has a twist joint whose
+spring acts on the discrete-elastic-rod twist, and the shaft stores torque and releases it.
+Moving it forward was not optional: the measurement that motivated it showed the Phase 1
+chain did not even transmit roll 1:1 through a bend (a Cardan error of up to 13° over ten
+arch nodes), so any policy trained on it would have learned a non-physical tip response.
+`docs/torsion_model.md` has the model. Three things remain open, in order of how much they
+would change a cannulation result:
+
+1. *A shaped tip.* Without one the tip's roll is geometrically invisible, so torsion acts only
+   through friction, windup and whip. A pre-shaped tip is a non-zero bending rest pose over the
+   distal links; when it lands, the tip's roll must enter the observation.
+2. *A measured `GJ / EI`.* Today it is the isotropic `1 / (1 + ν) = 0.714`; a braid changes it.
+   One bench twisting test on a real 5 Fr shaft settles it.
+3. *A calibrated friction coefficient*, which sets the windup as directly as `GJ` does.
+
+A Cosserat rod would add shear and stretch, which a slender catheter barely uses; it is no
+longer needed for torsion.
 
 **Friction.** `net_forces_w` is normal force only, so the cost excludes the tangential force
 that dominates real advance in tortuous anatomy. `ContactSensorCfg.track_friction_forces` is
@@ -111,8 +124,9 @@ Recorded plainly, because the gap is large and pretending otherwise helps nobody
 - The perforation threshold is a proxy, not a measurement. A clinical safety claim needs a
   number measured on the relevant tissue and device.
 - The anatomy is one idealised arch. A generalisation claim needs a cohort.
-- The solver is 8–10 % more compliant than beam theory, and force accuracy has not been
-  validated against a bench measurement at all.
+- The solver is more compliant than beam theory by an amount that has moved between
+  installations (+10 % in Phase 1, +4.7 % on 2026-12-06, cause not established), and
+  force accuracy has not been validated against a bench measurement at all.
 - There is no baseline, no policy and no evaluation protocol yet.
 
 Phase 1 is the apparatus. Everything above is the experiment.
